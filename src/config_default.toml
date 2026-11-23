@@ -118,6 +118,11 @@
 # Show branch name and git-status flags on session headers.
 # show_git = true
 
+# Minimum seconds between background git-status reads per workspace, including
+# remote machine feeds. Set to 0 to disable reads (show_git only hides the flags).
+# Reads do not take optional Git locks. Restart the app/popup or feed after changing.
+# git_refresh_seconds = 2
+
 # Also list the directories `n` would offer (zoxide, [sessions] project_dirs and
 # path completion) in a section just under the sessions while the `/` filter is
 # open: the first eight right after `/`, the first eight your query matches as you

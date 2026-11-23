@@ -147,6 +147,8 @@ pub struct Ui {
     pub preview: bool,
     /// Show branch and git-status flags on session headers.
     pub show_git: bool,
+    /// Minimum seconds between workspace git-status reads; zero disables them.
+    pub git_refresh_seconds: u64,
     /// Also list, under the sessions, the directories `n` would offer while the `/` filter
     /// is open; Enter on one opens or creates its session. Off unless asked for.
     pub projects_in_filter: bool,
@@ -169,6 +171,7 @@ impl Default for Ui {
             layout: Layout::default(),
             preview: true,
             show_git: true,
+            git_refresh_seconds: 2,
             projects_in_filter: false,
             sidebar: Sidebar::default(),
             toast: Toast::default(),
@@ -922,6 +925,7 @@ const KNOWN_LEAVES: &[&str] = &[
     "ui.layout",
     "ui.preview",
     "ui.show_git",
+    "ui.git_refresh_seconds",
     "ui.projects_in_filter",
     // herdr's own pane-border toggle: tmux draws split-pane borders itself, so this
     // has no tmux equivalent to drive (see also show_agent_labels_on_pane_borders).
@@ -2415,6 +2419,21 @@ agent_panel_sort = "workspaces"
         let cfg: Config = toml::from_str("[ui]\nlabels = false\ntitles = false\n").unwrap();
         assert!(!cfg.ui.labels);
         assert!(!cfg.ui.titles);
+    }
+
+    #[test]
+    fn git_refresh_accepts_custom_intervals_and_zero_but_rejects_invalid_values() {
+        assert_eq!(Config::default().ui.git_refresh_seconds, 2);
+        for seconds in [0, 30] {
+            let text = format!("[ui]\ngit_refresh_seconds = {seconds}\n");
+            let cfg: Config = toml::from_str(&text).unwrap();
+            assert_eq!(cfg.ui.git_refresh_seconds, seconds);
+            assert!(check_unknown_keys(&toml::from_str::<toml::Table>(&text).unwrap()).is_empty());
+        }
+        for value in ["-1", "0.5", "\"30\""] {
+            let text = format!("[ui]\ngit_refresh_seconds = {value}\n");
+            assert!(toml::from_str::<Config>(&text).is_err());
+        }
     }
 
     /// The toggle for the filter that also lists directories to open: it is

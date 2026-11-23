@@ -81,6 +81,10 @@ pub fn settings_text(
     out.push_str(&format!("depth = \"{depth}\"\n"));
     out.push_str(&format!("preview = {}\n", cfg.ui.preview));
     out.push_str(&format!("show_git = {}\n", cfg.ui.show_git));
+    out.push_str(&format!(
+        "git_refresh_seconds = {}\n",
+        cfg.ui.git_refresh_seconds
+    ));
     out.push_str(&format!("labels = {}\n", cfg.ui.labels));
     out.push_str(&format!("titles = {}\n", cfg.ui.titles));
     out.push_str(&format!(

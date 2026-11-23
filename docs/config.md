@@ -100,7 +100,7 @@ version):
 |---|---|
 | `[keys]` | `preset` plus per-action overrides for the popup's own keys; see "Keys" |
 | `[theme]` | one of 12 built-in themes (`catppuccin` default), plus `[theme.custom]` token overrides |
-| `[ui]` | `depth`, `layout`, `preview`, `show_git`, `projects_in_filter`, `sidebar_width`, `agent_panel_sort`, `status_indicators`, `confirm_close` |
+| `[ui]` | `depth`, `layout`, `preview`, `show_git`, `git_refresh_seconds`, `projects_in_filter`, `sidebar_width`, `agent_panel_sort`, `status_indicators`, `confirm_close` |
 | `[ui.sidebar.agents]` / `[ui.sidebar.sessions]` | herdr's row templates and per-agent overrides, with per-token style and `rules`; opt-in, and they replace the popup's own column layout when you set them (`[ui.sidebar.spaces]` is the same table under herdr's name) |
 | `[ui.toast]` | notification delivery, `delay_seconds` and `done_delay_seconds`; see "Notifications" |
 | `[ui.sound]` | sound on/off, sound files, per-agent mutes |
@@ -128,6 +128,7 @@ The keys taw adds to herdr's, or reads with another default or meaning, with the
 | `[ui] layout` | `"tree"` | `tree` or `flat` when it opens; `f` toggles |
 | `[ui] preview` | `true` | the preview pane, beside the tree while the popup is 100 columns or wider; narrower, the tree has the whole width and no preview is drawn. `false` keeps it off at any width |
 | `[ui] show_git` | `true` | branch and git flags on session headers |
+| `[ui] git_refresh_seconds` | `2` | minimum seconds between background git-status reads per workspace; `0` disables reads, unlike `show_git`, which only hides the flags. Reads avoid optional Git locks. Applies to the popup, app and machine feeds; restart them after changing it. Remote machines use their own config. |
 | `[ui] projects_in_filter` | `false` | also list the directories `n` would offer (zoxide, `project_dirs`, path completion) just under the sessions while `/` is open; `Enter` on one opens or creates its session. See "Projects in the filter" |
 | `[ui] agent_panel_sort` | `"attention"` | the flat list's order. `priority`, herdr's name for its own attention order, is accepted as an alias, though herdr's order differs (see "Beyond herdr"); `sessions` (aliases `spaces`, `workspaces`) is tmux order. The tree itself is always tmux order |
 | `[ui] status_indicators` | `"symbols"` | `symbols` or `dots`; herdr's default is `dots` |

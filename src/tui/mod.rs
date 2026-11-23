@@ -64,9 +64,6 @@ use prefix::Chord;
 /// How often the popup re-reads tmux and re-captures the preview.
 pub const TICK: Duration = Duration::from_millis(500);
 
-/// How long a workspace's git status is reused before the worker refreshes it.
-pub const GIT_TTL: Duration = Duration::from_secs(2);
-
 /// Runs the popup until the user quits or jumps somewhere.
 ///
 /// `taw_bin` is this executable's path: the settings overlay reports it, and the worktree
@@ -106,7 +103,7 @@ pub fn run(
     // `[machines]` is read once, with `cfg`: a table that does not load whole is no machines, and a config edited
     // while the popup is open does not make its rows come and go. The keeper and the files are looked at every tick.
     let machines = load_machines(paths).unwrap_or_default();
-    let git = data::GitWorker::new(GIT_TTL);
+    let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
     let snapshot = data::build(tmux, cfg, &git, origin, client)?;
     // The theme is drawn from the first frame as the client's own light or dark mode says (`auto_switch`), so it is
     // chosen from the snapshot just read; `shown` is the name on screen, for the ticks that follow to compare with.
@@ -2285,7 +2282,7 @@ mod tests {
         files::write_machine_file(&paths, &studio_file(true, files::now_ms()));
         let cfg = Config::default();
         let mut app = test_app(&cfg);
-        let git = data::GitWorker::new(GIT_TTL);
+        let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
         let machines = table(&paths);
         refresh(&tmux, &cfg, &paths, &machines, &git, &mut app, None, None);
         assert_eq!(app.snap.machines.len(), 1, "a kept machine is in the popup");
@@ -2315,7 +2312,7 @@ mod tests {
         files::write_machine_file(&paths, &studio_file(true, files::now_ms()));
         let cfg = Config::default();
         let mut app = test_app(&cfg);
-        let git = data::GitWorker::new(GIT_TTL);
+        let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
         let machines = table(&paths);
         refresh(&tmux, &cfg, &paths, &machines, &git, &mut app, None, None);
         assert_eq!(app.snap.machines.len(), 1, "studio is in the popup");
@@ -2357,7 +2354,7 @@ mod tests {
         files::write_machine_file(&paths, &file);
         let cfg = Config::default();
         let mut app = test_app(&cfg);
-        let git = data::GitWorker::new(GIT_TTL);
+        let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
         let machines = table(&paths);
         let has_row = |app: &App| app.worktrees.iter().any(|w| w.workspace_id == "studio:w7");
         refresh(&tmux, &cfg, &paths, &machines, &git, &mut app, None, None);
@@ -2377,7 +2374,7 @@ mod tests {
         let paths = scratch_paths(dir.path());
         let cfg = Config::default();
         let mut app = test_app(&cfg);
-        let git = data::GitWorker::new(GIT_TTL);
+        let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
         let (open, gate) = std::sync::mpsc::channel();
         let mut pasting = pasting::Pasting::with(pasting::gated(gate, "image pasted into %16"));
         let action = actions::Action::PasteImage {

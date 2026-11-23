@@ -68,12 +68,22 @@ pub struct Info {
     pub untracked: u32,
 }
 
-/// Runs `git -C <path> status --porcelain=v2 --branch` and parses it.
+/// Runs `git --no-optional-locks -C <path> status --porcelain=v2 --branch` and parses it.
 ///
 /// `Err` when `path` is not inside a work tree, when `git` is missing, or when the call
 /// does not finish within two seconds (the child is killed).
 pub fn info(path: &Path) -> anyhow::Result<Info> {
-    let out = run_git(path, &["status", "--porcelain=v2", "--branch"], TIMEOUT)?;
+    // A timed-out status must not leave the index lock from an optional stat refresh.
+    let out = run_git(
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+        ],
+        TIMEOUT,
+    )?;
     Ok(parse_porcelain_v2(&out))
 }
 
@@ -343,6 +353,96 @@ u UU N... 100644 100644 100644 100644 eeeeeee fffffff 1111111 src/conflict.rs
             return true; // nothing to assert: the temp dir really is inside a repo
         }
         info(path).is_err()
+    }
+
+    #[test]
+    fn status_does_not_refresh_the_index_or_disturb_an_existing_lock() {
+        if std::env::var_os("GIT_OPTIONAL_LOCKS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "git::tests::status_does_not_refresh_the_index_or_disturb_an_existing_lock",
+                ])
+                .env("GIT_OPTIONAL_LOCKS", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q", "-b", "trunk"][..],
+            &["config", "core.fsmonitor", "false"][..],
+        ] {
+            assert!(
+                command()
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let tracked = dir.path().join("tracked.txt");
+        std::fs::write(&tracked, "unchanged").unwrap();
+        assert!(
+            command()
+                .arg("-C")
+                .arg(dir.path())
+                .args(["add", "tracked.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            command()
+                .arg("-C")
+                .arg(dir.path())
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "initial",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Change only the stat data, so ordinary status would refresh the index.
+        std::fs::File::options()
+            .write(true)
+            .open(&tracked)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86_400)),
+            )
+            .unwrap();
+        let index = dir.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        assert_eq!(info(dir.path()).unwrap().modified, 0);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+
+        let lock = dir.path().join(".git/index.lock");
+        std::fs::write(&lock, "another git owns this").unwrap();
+        assert_eq!(info(dir.path()).unwrap().modified, 0);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(lock).unwrap(),
+            "another git owns this"
+        );
     }
 
     #[test]
