@@ -18,8 +18,8 @@ use crate::config::Config;
 use crate::paths::Paths;
 use crate::session::worktree;
 use crate::tmux::Tmux;
+use crate::tui::TICK;
 use crate::tui::data::{self, GitWorker};
-use crate::tui::{GIT_TTL, TICK};
 
 use super::files::{self, EventTail};
 use super::wire::{self, Down, Hello, State, Up};
@@ -309,7 +309,7 @@ fn run_ticking<W: Write>(
             })?;
     }
 
-    let git = GitWorker::new(GIT_TTL);
+    let git = GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
     let mut events = EventTail::at_end(paths);
     let mut last: Option<State> = None;
     loop {

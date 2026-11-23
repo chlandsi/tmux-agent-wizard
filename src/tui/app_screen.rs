@@ -23,8 +23,8 @@ use crossterm::event::{self, Event, KeyEventKind};
 
 use super::app::{App, AppEnd, walk};
 use super::{
-    GIT_TTL, LENT, Lending, Screen, TICK, actions, capture_preview, data, follow_preview,
-    lend_through, machines, overlays, theme, tree, view, zoxide_dirs,
+    LENT, Lending, Screen, TICK, actions, capture_preview, data, follow_preview, lend_through,
+    machines, overlays, theme, tree, view, zoxide_dirs,
 };
 use crate::config::Config;
 use crate::machine::config::{ConfigWatch, load_machines, stamp_of};
@@ -336,7 +336,7 @@ pub fn run_app(
     };
     let server = feed::server_word(tmux);
     let hub = Machines::start(conn_ctx(paths, &server), machines.clone());
-    let git = data::GitWorker::new(GIT_TTL);
+    let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
     let mut feed = Feed {
         tmux,
         cfg,
@@ -2938,7 +2938,7 @@ mod tests {
             tmux,
             cfg,
             paths,
-            git: data::GitWorker::new(GIT_TTL),
+            git: data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds)),
             hub: Machines::start(conn_ctx(paths, ""), Vec::new()),
             machines: Vec::new(),
             config_watch: ConfigWatch::new(stamp_of(paths)),
@@ -3550,7 +3550,7 @@ mod tests {
         let coming_back = started(&log);
 
         reset(&log);
-        let git = data::GitWorker::new(GIT_TTL);
+        let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
         data::build(&tmux, &cfg, &git, Some("%5"), Some("/dev/ttys001")).unwrap();
         let the_popup = started(&log);
 

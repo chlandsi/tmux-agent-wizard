@@ -858,15 +858,21 @@ pub fn is_agent(pane: &PaneInfo) -> bool {
 /// second to stat shows stale (or absent) git columns instead of freezing the popup.
 /// Dropping the worker closes the request channel, which ends the thread.
 pub struct GitWorker {
-    requests: Sender<Vec<PathBuf>>,
+    requests: Option<Sender<Vec<PathBuf>>>,
     answers: Arc<Mutex<HashMap<PathBuf, Option<git::Info>>>>,
 }
 
 impl GitWorker {
-    /// Spawns the worker thread with a [`git::Cache`] of `ttl`.
+    /// Spawns the worker thread with a [`git::Cache`] of `ttl`; zero disables git reads.
     pub fn new(ttl: Duration) -> GitWorker {
-        let (tx, rx): (Sender<Vec<PathBuf>>, Receiver<Vec<PathBuf>>) = channel();
         let answers: Arc<Mutex<HashMap<PathBuf, Option<git::Info>>>> = Arc::default();
+        if ttl.is_zero() {
+            return GitWorker {
+                requests: None,
+                answers,
+            };
+        }
+        let (tx, rx): (Sender<Vec<PathBuf>>, Receiver<Vec<PathBuf>>) = channel();
         let thread_answers = Arc::clone(&answers);
         std::thread::Builder::new()
             .name("taw-git".to_string())
@@ -883,7 +889,7 @@ impl GitWorker {
             })
             .expect("spawning the git worker thread");
         GitWorker {
-            requests: tx,
+            requests: Some(tx),
             answers,
         }
     }
@@ -891,7 +897,9 @@ impl GitWorker {
     /// Queues `paths` for refresh. Silently does nothing once the thread is gone — git
     /// columns are cosmetic, and the popup must not fail because of them.
     pub fn request(&self, paths: Vec<PathBuf>) {
-        let _ = self.requests.send(paths);
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(paths);
+        }
     }
 
     /// The most recent answer for `path`, or `None` when the worker has not answered yet
@@ -1874,6 +1882,15 @@ mod tests {
             toml::from_str("[ui.sidebar.agents.rows_by_agent]\nclaude = [[\"$branch_hint\"]]\n")
                 .unwrap();
         assert!(rows_use_custom_tokens(&by_agent.ui.sidebar.agents));
+    }
+
+    #[test]
+    fn zero_git_refresh_disables_the_worker_without_queuing_reads() {
+        let worker = GitWorker::new(Duration::ZERO);
+        worker.request(vec![PathBuf::from("/any/workspace")]);
+        assert!(worker.requests.is_none());
+        assert!(worker.answers.lock().unwrap().is_empty());
+        assert_eq!(worker.get(Path::new("/any/workspace")), None);
     }
 
     #[test]
