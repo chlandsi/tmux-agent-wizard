@@ -118,8 +118,10 @@
 # Show branch name and git-status flags on session headers.
 # show_git = true
 
-# Minimum seconds between background git-status reads per workspace, including
-# remote machine feeds. Set to 0 to disable reads (show_git only hides the flags).
+# Minimum seconds between git-status reads per workspace while a list is shown,
+# including remote machine feeds. Set to 0 to disable reads (show_git only hides
+# the flags). Reads pause when no list is shown and refresh when it returns.
+# A shared remote feed polls while any app or popup is showing its data.
 # Reads do not take optional Git locks. Restart the app/popup or feed after changing.
 # git_refresh_seconds = 2
 

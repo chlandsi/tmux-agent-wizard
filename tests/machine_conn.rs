@@ -850,6 +850,46 @@ fn received(log: &Path) -> Vec<Up> {
 }
 
 #[test]
+fn shared_git_visibility_reaches_the_feed_and_stops_with_the_last_viewer() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = app_paths(dir.path());
+    let (script, log) = recorder(dir.path());
+    let mut machines = Machines::start(
+        ctx(&script, &paths, Timing::default()),
+        vec![machine("studio")],
+    );
+    let last_visibility = || {
+        received(&log)
+            .into_iter()
+            .rev()
+            .find_map(|line| match line {
+                Up::Lease(lease) => Some(lease.git_visible),
+                Up::Walk(_) => None,
+            })
+    };
+    poll_until(&mut machines, "the initial hidden lease", |_| {
+        last_visibility() == Some(false)
+    });
+    let app = files::take_git_view(&paths).unwrap();
+    let popup = files::take_git_view(&paths).unwrap();
+    poll_until(&mut machines, "visible git data", |_| {
+        last_visibility() == Some(true)
+    });
+    drop(app);
+    machines.poll(Instant::now());
+    assert!(files::git_visible(&paths));
+    assert_eq!(last_visibility(), Some(true));
+    drop(popup);
+    poll_until(&mut machines, "git hidden after the last viewer", |_| {
+        last_visibility() == Some(false)
+    });
+    let _reopened = files::take_git_view(&paths).unwrap();
+    poll_until(&mut machines, "git visible again", |_| {
+        last_visibility() == Some(true)
+    });
+}
+
+#[test]
 fn a_walk_is_said_at_once_and_again_with_each_lease_line() {
     let dir = tempfile::tempdir().unwrap();
     let (script, log) = recorder(dir.path());

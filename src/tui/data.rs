@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -851,35 +852,55 @@ pub fn is_agent(pane: &PaneInfo) -> bool {
     pane.agent.kind.is_some() || pane.agent.state.is_some()
 }
 
+enum GitRequest {
+    Paths(Vec<PathBuf>),
+    Refresh,
+}
+
 /// Runs [`git::Cache`] lookups on a background thread.
 ///
 /// The render loop calls [`GitWorker::request`] with the paths this tick needs and
 /// [`GitWorker::get`] for the answers it already has, so a repository that takes a
 /// second to stat shows stale (or absent) git columns instead of freezing the popup.
-/// Dropping the worker closes the request channel, which ends the thread.
+/// Dropping the last handle closes the request channel, which ends the thread.
+#[derive(Clone)]
 pub struct GitWorker {
-    requests: Option<Sender<Vec<PathBuf>>>,
+    requests: Option<Sender<GitRequest>>,
     answers: Arc<Mutex<HashMap<PathBuf, Option<git::Info>>>>,
+    visible: Arc<AtomicBool>,
 }
 
 impl GitWorker {
     /// Spawns the worker thread with a [`git::Cache`] of `ttl`; zero disables git reads.
     pub fn new(ttl: Duration) -> GitWorker {
         let answers: Arc<Mutex<HashMap<PathBuf, Option<git::Info>>>> = Arc::default();
+        let visible = Arc::new(AtomicBool::new(true));
         if ttl.is_zero() {
             return GitWorker {
                 requests: None,
                 answers,
+                visible,
             };
         }
-        let (tx, rx): (Sender<Vec<PathBuf>>, Receiver<Vec<PathBuf>>) = channel();
+        let (tx, rx): (Sender<GitRequest>, Receiver<GitRequest>) = channel();
         let thread_answers = Arc::clone(&answers);
+        let thread_visible = Arc::clone(&visible);
         std::thread::Builder::new()
             .name("taw-git".to_string())
             .spawn(move || {
                 let mut cache = git::Cache::new(ttl);
-                while let Ok(paths) = rx.recv() {
+                while let Ok(request) = rx.recv() {
+                    let paths = match request {
+                        GitRequest::Refresh => {
+                            cache = git::Cache::new(ttl);
+                            continue;
+                        }
+                        GitRequest::Paths(paths) => paths,
+                    };
                     for path in paths {
+                        if !thread_visible.load(Ordering::Acquire) {
+                            break;
+                        }
                         let info = cache.get(&path);
                         if let Ok(mut map) = thread_answers.lock() {
                             map.insert(path, info);
@@ -891,14 +912,27 @@ impl GitWorker {
         GitWorker {
             requests: Some(tx),
             answers,
+            visible,
         }
     }
 
     /// Queues `paths` for refresh. Silently does nothing once the thread is gone — git
     /// columns are cosmetic, and the popup must not fail because of them.
     pub fn request(&self, paths: Vec<PathBuf>) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(paths);
+        if self.visible.load(Ordering::Acquire)
+            && let Some(requests) = &self.requests
+        {
+            let _ = requests.send(GitRequest::Paths(paths));
+        }
+    }
+
+    /// Pauses background reads while hidden; showing the list again bypasses the old TTL.
+    pub(crate) fn set_visible(&self, visible: bool) {
+        if self.visible.swap(visible, Ordering::AcqRel) != visible
+            && visible
+            && let Some(requests) = &self.requests
+        {
+            let _ = requests.send(GitRequest::Refresh);
         }
     }
 
@@ -1891,6 +1925,31 @@ mod tests {
         assert!(worker.requests.is_none());
         assert!(worker.answers.lock().unwrap().is_empty());
         assert_eq!(worker.get(Path::new("/any/workspace")), None);
+    }
+
+    #[test]
+    fn hidden_git_requests_are_not_queued_and_showing_requests_a_refresh() {
+        let (tx, rx) = channel();
+        let worker = GitWorker {
+            requests: Some(tx),
+            answers: Arc::default(),
+            visible: Arc::new(AtomicBool::new(true)),
+        };
+        worker.set_visible(false);
+        worker.request(vec![PathBuf::from("/any/workspace")]);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        worker.set_visible(true);
+        assert!(matches!(rx.try_recv(), Ok(GitRequest::Refresh)));
+        worker.set_visible(true);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        worker.request(vec![PathBuf::from("/any/workspace")]);
+        assert!(matches!(rx.try_recv(), Ok(GitRequest::Paths(_))));
     }
 
     #[test]

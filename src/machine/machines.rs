@@ -289,6 +289,12 @@ impl Machines {
     }
 
     fn poll_keeper(&mut self, now: Instant) -> bool {
+        if let Role::Keeper { handles, .. } = &self.role {
+            let visible = files::git_visible(&self.ctx.paths);
+            for handle in handles {
+                handle.set_git_visible(visible);
+            }
+        }
         // The lock that says this app is there, tried again while a feed of this machine's own server has it: once
         // that feed ends this app holds it, and an app started after this one ends takes the lease at once.
         if let Role::Keeper {

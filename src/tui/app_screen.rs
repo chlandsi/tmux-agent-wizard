@@ -337,6 +337,7 @@ pub fn run_app(
     let server = feed::server_word(tmux);
     let hub = Machines::start(conn_ctx(paths, &server), machines.clone());
     let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
+    let screen_git = git.clone();
     let mut feed = Feed {
         tmux,
         cfg,
@@ -373,7 +374,7 @@ pub fn run_app(
         came_from,
         back.is_some(),
         go.as_ref().map(|target| (target, machine::GO_WAIT)),
-        Screen::enter,
+        || Ok(Screen::enter()?.with_git(screen_git, paths)),
     )?;
     // The theme is the one the client's light or dark mode asks for from the first frame (`auto_switch`); `shown` is
     // the name on screen, for the ticks to compare with.

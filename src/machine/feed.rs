@@ -6,10 +6,12 @@
 //! to a standard output that has closed ends the feed quietly: the app has gone.
 //!
 //! Every tick the machine's tmux is read the way the popup reads it ([`crate::tui::data::build`]) and
-//! the state is sent whole when it is not what was last sent. The feed never shows a notification,
+//! the state is sent whole when it is not what was last sent. Git reads run only while the app's
+//! lease says a list is visible; agent updates continue otherwise. The feed never shows a notification,
 //! plays a sound or runs a hook: it passes on what the machine's watcher wrote to the events file.
 
 use std::io::{BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -151,7 +153,13 @@ fn comparable(state: &State) -> State {
 }
 
 /// Reads the app's lines from `input` until it ends, acting on each, and says when it has (`ended`).
-fn listen(input: impl Read, paths: Paths, holder: Arc<Mutex<String>>, ended: impl FnOnce()) {
+fn listen(
+    input: impl Read,
+    paths: Paths,
+    holder: Arc<Mutex<String>>,
+    git_visible: Arc<AtomicBool>,
+    ended: impl FnOnce(),
+) {
     let mut reader = std::io::BufReader::new(input);
     let mut line: Vec<u8> = Vec::new();
     // Says that the app this feed speaks for is still there, from its first lease line until this ends (the app
@@ -195,6 +203,7 @@ fn listen(input: impl Read, paths: Paths, holder: Arc<Mutex<String>>, ended: imp
         };
         match wire::parse_up(text.trim()) {
             Ok(Up::Lease(lease)) if !lease.holder.is_empty() => {
+                git_visible.store(lease.git_visible, Ordering::Release);
                 if let Ok(mut last) = holder.lock() {
                     last.clone_from(&lease.holder);
                 }
@@ -297,19 +306,22 @@ fn run_ticking<W: Write>(
     }
 
     let holder = Arc::new(Mutex::new(String::new()));
+    let git_visible = Arc::new(AtomicBool::new(false));
     let (ended_tx, ended_rx) = channel();
     {
-        let (paths, holder) = (paths.clone(), Arc::clone(&holder));
+        let (paths, holder, git_visible) =
+            (paths.clone(), Arc::clone(&holder), Arc::clone(&git_visible));
         std::thread::Builder::new()
             .name("taw-feed-in".to_string())
             .spawn(move || {
-                listen(input, paths, holder, move || {
+                listen(input, paths, holder, git_visible, move || {
                     let _ = ended_tx.send(());
                 })
             })?;
     }
 
     let git = GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
+    git.set_visible(false);
     let mut events = EventTail::at_end(paths);
     let mut last: Option<State> = None;
     loop {
@@ -327,6 +339,7 @@ fn run_ticking<W: Write>(
         if relay_events(&mut sink, &mut events, paths, &holder).is_err() {
             return Ok(());
         }
+        git.set_visible(git_visible.load(Ordering::Acquire));
         let state = match read_state(tmux, cfg, paths, &git) {
             Some(state) => Some(state),
             // No server to ask: an empty state, and a look again next tick. A server that answers
@@ -544,6 +557,7 @@ mod tests {
                 input,
                 paths.clone(),
                 Arc::new(Mutex::new(String::new())),
+                Arc::new(AtomicBool::new(false)),
                 || {
                     when_said = Some((holder_files(&paths), files::read_lease(&paths).is_some()));
                 },

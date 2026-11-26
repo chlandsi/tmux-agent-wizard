@@ -143,6 +143,65 @@ pub fn keeper_alive(paths: &Paths) -> bool {
     !taken && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
 }
 
+/// A displayed app or popup's demand for remote git data. Shared locks let any viewer keep
+/// polling enabled; the kernel releases them even when a viewer crashes.
+pub struct GitView {
+    _lock: std::fs::File,
+}
+
+fn git_view_path(paths: &Paths) -> PathBuf {
+    paths.state_dir.join("git-visible.lock")
+}
+
+pub fn take_git_view(paths: &Paths) -> Option<GitView> {
+    let take = || -> std::io::Result<GitView> {
+        std::fs::create_dir_all(&paths.state_dir)?;
+        let file = open_regular(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600),
+            &git_view_path(paths),
+        )?;
+        // SAFETY: flock on an owned descriptor. The exclusive probe below never keeps its lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(GitView { _lock: file })
+    };
+    take()
+        .map_err(|err| log::warn!("could not register the git view: {err}"))
+        .ok()
+}
+
+/// Whether any app or popup is displaying remote data. The file stays in place to avoid
+/// splitting viewers across different inodes; an unlocked file is not a live viewer.
+pub fn git_visible(paths: &Paths) -> bool {
+    let file = match open_regular(
+        std::fs::OpenOptions::new().read(true).write(true),
+        &git_view_path(paths),
+    ) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(err) => {
+            log::warn!("could not check git view visibility: {err}");
+            return false;
+        }
+    };
+    // SAFETY: a nonblocking flock probe on an owned descriptor, released when it closes.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return false;
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() != std::io::ErrorKind::WouldBlock {
+        log::warn!("could not check git view visibility: {err}");
+        return false;
+    }
+    true
+}
+
 /// Writes the file of the machine `file` names, whole. A name that is not a machine's has none.
 pub fn write_machine_file(paths: &Paths, file: &MachineFile) {
     let Some(path) = paths.machine_file(&file.name) else {
@@ -1234,6 +1293,25 @@ mod tests {
 
     fn paths_in(dir: &std::path::Path) -> Paths {
         Paths::rooted_at(dir.join("config"), dir.join("state"))
+    }
+
+    #[test]
+    fn git_visibility_lasts_until_the_last_viewer_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        assert!(!git_visible(&paths));
+        assert!(!paths.state_dir.exists());
+        let first = take_git_view(&paths).unwrap();
+        let second = take_git_view(&paths).unwrap();
+        assert!(git_visible(&paths));
+        drop(first);
+        assert!(git_visible(&paths));
+        drop(second);
+        assert!(!git_visible(&paths));
+        let reopened = take_git_view(&paths).unwrap();
+        assert!(git_visible(&paths));
+        drop(reopened);
+        assert!(!git_visible(&paths));
     }
 
     fn write(paths: &Paths, name: &str, text: &str) {

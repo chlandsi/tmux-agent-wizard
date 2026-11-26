@@ -183,6 +183,115 @@ fn hello_of(feed: &Feed) -> Hello {
     }
 }
 
+#[test]
+fn git_reads_wait_for_a_visible_list_and_refresh_when_it_returns() {
+    let far = FarSide::new("studio");
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        taw::git::command()
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q", "-b", "trunk"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    far.server.tmux_ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        "repo",
+        "-c",
+        repo.to_str().unwrap(),
+    ]);
+    std::fs::write(
+        far.config_dir.join("config.toml"),
+        "[ui]\ngit_refresh_seconds = 60\n",
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    common::write_script(
+        &bin.join("git"),
+        "for arg in \"$@\"; do\n\
+           if [ \"$arg\" = status ]; then printf 'status\\n' >> \"$STATUS_LOG\"; fi\n\
+         done\n\
+         exec \"$REAL_GIT\" \"$@\"\n",
+    );
+    let log = dir.path().join("status.log");
+    std::fs::write(&log, "").unwrap();
+    let mut command = far.server.taw_command(&["machine", "feed"]);
+    let path = command
+        .get_envs()
+        .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+        .map(std::ffi::OsStr::to_os_string)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap();
+    let mut search = vec![bin];
+    search.extend(std::env::split_paths(&path));
+    command
+        .env("PATH", std::env::join_paths(search).unwrap())
+        .env("REAL_GIT", which::which("git").unwrap())
+        .env("STATUS_LOG", &log);
+    let mut feed = Feed::spawn(command);
+    hello_of(&feed);
+    feed.next_state(WAIT).unwrap();
+    feed.settle(Duration::from_millis(650));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+
+    feed.send(r#"{"type":"lease","holder":"laptop-1","git_visible":true}"#);
+    let repo_git = |state: State| {
+        state
+            .spaces
+            .into_iter()
+            .find(|space| space.session_name == "repo")
+            .and_then(|space| space.git)
+    };
+    let first = feed
+        .next_where(WAIT, |line| match line {
+            Down::State(state) => repo_git(state),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first.untracked, 0);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(!calls.is_empty());
+
+    feed.send(r#"{"type":"lease","holder":"laptop-1","git_visible":false}"#);
+    feed.send(r#"{"type":"walk","you":"studio","stops":["%2"]}"#);
+    assert!(wait_for(
+        || files::read_walk(&far_paths(&far), "laptop-1").is_some_and(|walk| walk.stops == ["%2"]),
+        WAIT
+    ));
+    std::fs::write(repo.join("new.txt"), "new").unwrap();
+    let pane = first_pane(&far);
+    mark_agent(&far, &pane);
+    let hidden = feed
+        .next_where(WAIT, |line| match line {
+            Down::State(state)
+                if state.agents.iter().any(|agent| {
+                    agent.pane_id == pane && agent.state.as_deref() == Some("working")
+                }) =>
+            {
+                Some(state)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(repo_git(hidden).unwrap().untracked, 0);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), calls);
+
+    feed.send(r#"{"type":"lease","holder":"laptop-1","git_visible":true}"#);
+    let refreshed = feed
+        .next_where(WAIT, |line| match line {
+            Down::State(state) => repo_git(state).filter(|git| git.untracked == 1),
+            _ => None,
+        })
+        .expect("showing the list must bypass its 60-second git cache");
+    assert_eq!(refreshed.branch.as_deref(), Some("trunk"));
+}
+
 fn host_without_domain() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is writable for its whole length, which gethostname fills at most.
