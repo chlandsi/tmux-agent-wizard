@@ -175,7 +175,7 @@ impl Feed<'_> {
     }
 
     /// Says `words` as a toast, shows the list, and tells the caller nothing was run.
-    fn refused(&mut self, app: &mut App, words: String) -> Went {
+    pub(super) fn refused(&mut self, app: &mut App, words: String) -> Went {
         app.toast(words);
         self.show(self.tmux, app);
         Went::Refused
@@ -192,7 +192,7 @@ impl Feed<'_> {
     /// The machine called `name` and its place in `[machines]`, when it is one and is live now: judged by
     /// the connections as they are this moment (`self.hub.views()`), not by the list of the last tick. `Err` is
     /// the words that say why not.
-    fn machine_to_enter(&self, name: &str) -> Result<(usize, Machine), String> {
+    pub(super) fn machine_to_enter(&self, name: &str) -> Result<(usize, Machine), String> {
         let Some((at, machine)) = self
             .machines
             .iter()
@@ -253,6 +253,10 @@ impl Feed<'_> {
             Ok(found) => found,
             Err(words) => return Ok((self.refused(app, words), Step::Done)),
         };
+        let state_before = self.machine_state(name);
+        let entered_session = state_before
+            .as_ref()
+            .and_then(|state| far_session(state, target));
         if !valid_go_id(target) {
             return Ok((
                 self.refused(app, words::NOTHING_TO_GO_IN_TO.to_string()),
@@ -317,6 +321,31 @@ impl Feed<'_> {
         // a dropped connection is.
         let went_in = failure.is_none() || seen_in || line.is_some();
         if went_in {
+            let left_session = line.as_ref().and_then(|left| {
+                left.session
+                    .as_ref()
+                    .filter(|session| crate::machine::valid_session_id(session))
+                    .cloned()
+                    .or_else(|| {
+                        self.machine_state(name)
+                            .and_then(|state| far_session(&state, &left.pane))
+                    })
+            });
+            let entered_session = entered_session.or_else(|| {
+                self.machine_state(name).and_then(|state| {
+                    if target == words::NEW_ID {
+                        created_session(state_before.as_ref(), &state)
+                    } else {
+                        far_session(&state, target)
+                    }
+                })
+            });
+            for session in [entered_session, left_session].into_iter().flatten() {
+                self.navigation.visited(super::navigation::Destination {
+                    machine: Some(name.to_string()),
+                    session,
+                });
+            }
             let session = session_name_of(&app.snap, &namespaced(name, target));
             self.remote.went_into(app, name, session.as_deref());
         }
@@ -493,6 +522,22 @@ fn far_session(state: &State, target: &str) -> Option<String> {
     }
 }
 
+/// A `--new` attach has no target ID. Only a single new session in the feed identifies it unambiguously.
+fn created_session(before: Option<&State>, after: &State) -> Option<String> {
+    let mut made = after.spaces.iter().filter(|space| {
+        !before.is_some_and(|before| {
+            before
+                .spaces
+                .iter()
+                .any(|old| old.session_id == space.session_id)
+        })
+    });
+    match (made.next(), made.next()) {
+        (Some(space), None) => Some(space.session_id.clone()),
+        _ => None,
+    }
+}
+
 /// Whether `state` lists the session `session` (any session, for `None`) as attached.
 fn attached_in(state: &State, session: Option<&str>) -> bool {
     state
@@ -637,7 +682,7 @@ impl Feed<'_> {
 
     /// Whether the machine `name` is live, has delivered a state, and that state has no pane, session or window
     /// called `id` (its own `%N`, `$N` or `@N`).
-    fn state_lacks(&self, name: &str, id: &str) -> bool {
+    pub(super) fn state_lacks(&self, name: &str, id: &str) -> bool {
         let views = self.hub.views();
         views
             .iter()
@@ -1247,6 +1292,144 @@ mod tests {
         let after = files::read_app_record(&paths, std::process::id()).unwrap();
         assert_eq!(after.inside, "", "and does not after");
         assert_eq!(app.came_from(), Some("studio:%7"));
+    }
+
+    #[test]
+    fn previous_session_toggles_between_local_and_remote_attaches() {
+        use super::super::navigation::{Destination, History};
+        use crate::cli::test_support::sessions_tmux;
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = sessions_tmux(dir.path(), &[("$4", "$4")]);
+        let mut cfg = Config::default();
+        cfg.ui.preview = false;
+        let paths = paths_in(dir.path());
+        let (ssh, log) = stand_in_ssh(dir.path(), &paths, "", 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over_studio(&cfg);
+        let remote = Destination {
+            machine: Some("studio".into()),
+            session: "$3".into(),
+        };
+        let local = Destination {
+            machine: None,
+            session: "$4".into(),
+        };
+        feed.go_into_machine(&mut app, &mut Unlent, "studio", "%7", Some("%7"), None)
+            .unwrap();
+        feed.go_into_machine(&mut app, &mut Unlent, "studio", "%9", Some("%9"), None)
+            .unwrap();
+        let mut just_remote = History::default();
+        just_remote.visited(remote.clone());
+        assert_eq!(
+            feed.navigation, just_remote,
+            "another pane is not another session"
+        );
+        feed.go_in(
+            &mut app,
+            &mut Unlent,
+            actions::Landing {
+                target: "$4".into(),
+                pane: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        for at in [&remote, &local, &remote, &local] {
+            feed.toggle_previous_session(&mut app, &mut Unlent).unwrap();
+            let mut expected = History::default();
+            expected.visited(if at == &remote {
+                local.clone()
+            } else {
+                remote.clone()
+            });
+            expected.visited(at.clone());
+            assert_eq!(feed.navigation, expected);
+        }
+        let attached = ssh_calls(&log);
+        assert_eq!(attached.len(), 4);
+        assert!(remote_of(&attached[0]).contains("'attach' '%7'"));
+        assert!(remote_of(&attached[1]).contains("'attach' '%9'"));
+        for call in &attached[2..] {
+            assert!(remote_of(call).contains("'attach' '$3'"), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn failed_previous_remote_session_keeps_the_pair_for_retry() {
+        use super::super::navigation::Destination;
+        for (live, session, exit_code, expected, runs) in [
+            (false, "$3", 0, "is not connected", 0),
+            (true, "$999", 0, "gone", 0),
+            (true, "$3", 255, "ssh", 1),
+            (true, "$3", 2, "attach", 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+            let mut cfg = Config::default();
+            cfg.ui.preview = false;
+            let paths = paths_in(dir.path());
+            let (ssh, log) = stand_in_ssh(dir.path(), &paths, "", exit_code);
+            let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, live, true);
+            let mut app = app_over_studio(&cfg);
+            feed.navigation.visited(Destination {
+                machine: Some("studio".into()),
+                session: session.into(),
+            });
+            feed.navigation.visited(Destination {
+                machine: None,
+                session: "$4".into(),
+            });
+            let before = feed.navigation.clone();
+            for attempt in 1..=2 {
+                feed.toggle_previous_session(&mut app, &mut Unlent).unwrap();
+                assert_eq!(feed.navigation, before);
+                let attached: Vec<_> = ssh_calls(&log)
+                    .into_iter()
+                    .filter(|call| remote_of(call).contains("'machine' 'attach'"))
+                    .collect();
+                assert_eq!(attached.len(), runs * attempt, "{attached:?}");
+                assert!(
+                    toast_of(&app).unwrap_or_default().contains(expected),
+                    "{:?}",
+                    toast_of(&app)
+                );
+            }
+            if runs == 1 {
+                stand_in_ssh(dir.path(), &paths, "", 0);
+                feed.toggle_previous_session(&mut app, &mut Unlent).unwrap();
+                let mut expected = super::super::navigation::History::default();
+                expected.visited(Destination {
+                    machine: None,
+                    session: "$4".into(),
+                });
+                expected.visited(Destination {
+                    machine: Some("studio".into()),
+                    session: "$3".into(),
+                });
+                assert_eq!(
+                    feed.navigation, expected,
+                    "the recovered host can be retried"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_remote_session_is_identified_without_guessing_an_existing_session() {
+        let before = studio_state();
+        assert_eq!(created_session(Some(&before), &before), None);
+        assert_eq!(created_session(None, &before), Some("$3".into()));
+        let mut after = before.clone();
+        after.spaces.push(WireSpace {
+            session_id: "$4".into(),
+            ..WireSpace::default()
+        });
+        assert_eq!(created_session(Some(&before), &after), Some("$4".into()));
+        assert_eq!(
+            created_session(None, &after),
+            None,
+            "do not guess between concurrent creations"
+        );
     }
 
     /// An attach that ends badly says why in one place's words, and the app is back all the same.

@@ -331,6 +331,10 @@
 # list of interchangeable ones, e.g. move_down = ["j", "down"].
 # rename = "R"
 
+# In taw app's list only (both presets): toggle the last two visited sessions across machines.
+# An existing binding on ctrl+l keeps its meaning. [] disables this shortcut.
+# toggle_previous_session = "ctrl+l"
+
 # select_session is an ordered list: the nth key puts the cursor on the nth
 # session, and the label drawn on that session is the key's own spelling.
 # The modal preset binds "1"…"9"; the search preset binds none (digits type).
