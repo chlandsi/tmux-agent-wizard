@@ -10,6 +10,53 @@ fn ctrl(c: char) -> KeyEvent {
 }
 
 #[test]
+fn previous_session_is_app_only_configurable_and_leaves_overlays_alone() {
+    for mut cfg in [config(), search_config()] {
+        let mut a = app(&cfg);
+        assert_eq!(a.on_key(ctrl('l')), None, "no popup shortcut");
+        a.enter_app_mode(None, None);
+        assert_eq!(a.on_key(ctrl('l')), Some(Action::TogglePreviousSession));
+        if cfg.keys.preset == KeysPreset::Modal {
+            a.on_key(ch('/'));
+            assert_eq!(a.on_key(ctrl('l')), Some(Action::TogglePreviousSession));
+        }
+        a.overlay = Overlay::Help(Scroll::default());
+        assert_eq!(a.on_key(ctrl('l')), None, "an overlay owns its keys");
+        assert!(a.overlay.is_open());
+
+        cfg.keys.bindings.insert(
+            "toggle_previous_session".into(),
+            crate::config::KeySpec::One("ctrl+x".into()),
+        );
+        let mut a = app(&cfg);
+        a.enter_app_mode(None, None);
+        assert_eq!(a.on_key(ctrl('l')), None);
+        assert_eq!(a.on_key(ctrl('x')), Some(Action::TogglePreviousSession));
+
+        cfg.keys.bindings.insert(
+            "toggle_previous_session".into(),
+            crate::config::KeySpec::Many(Vec::new()),
+        );
+        let mut a = app(&cfg);
+        a.enter_app_mode(None, None);
+        assert_eq!(a.on_key(ctrl('l')), None);
+        assert_eq!(a.on_key(ctrl('x')), None);
+    }
+
+    let mut cfg = config();
+    cfg.keys
+        .bindings
+        .insert("help".into(), crate::config::KeySpec::One("ctrl+l".into()));
+    let mut a = app(&cfg);
+    a.enter_app_mode(None, None);
+    assert_eq!(a.on_key(ctrl('l')), None);
+    assert!(
+        matches!(a.overlay, Overlay::Help(_)),
+        "existing binding wins"
+    );
+}
+
+#[test]
 fn ctrl_c_leaves_and_the_quit_keys_go_back() {
     let cfg = config();
     let mut a = app(&cfg);

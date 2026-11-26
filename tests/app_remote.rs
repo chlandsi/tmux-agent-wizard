@@ -394,6 +394,77 @@ fn kill_recorded(pid: u32, expect: &str) {
 
 // ---------------------------------------------------------------- an edit of [machines] while the app runs
 
+#[test]
+fn previous_session_toggles_across_hosts_then_follows_a_normal_third_visit() {
+    let _own = Owned::new();
+    let pi = FarSide::with_session("pi", "orchard");
+    let rig = rig_with(&[&pi]);
+    rig.mac.write_config(&machines_config("", true));
+    let pid = start_app(&rig);
+    expect_screen(&rig, "pi's rows", |screen| screen.contains("orchard"));
+    press(&rig.term, &["C-l"]);
+    expect_screen(&rig, "no previous destination", |screen| {
+        screen.contains("no previous session")
+    });
+
+    let back = |server: &Server, session: &str| {
+        server.tmux_ok(&["detach-client", "-s", session]);
+        expect_screen(&rig, "the app's list", |screen| screen.contains(" taw app"));
+        expect(&rig, "the app's record without a client", || {
+            record(&rig, pid)["client_pid"] == 0
+        });
+    };
+    let inside = |host: &str, session: &str| {
+        expect_screen(&rig, "the destination's tmux", |screen| {
+            screen.contains(&format!("[{session}]")) && !screen.contains(" taw app")
+        });
+        expect(&rig, "the record naming the destination", || {
+            record(&rig, pid)["inside"] == host
+        });
+    };
+    go_in_at(&rig, "0:main");
+    back(&rig.far.server, "garden");
+    press(&rig.term, &["3"]);
+    expect(&rig, "the cursor on orchard", || {
+        selected_row(&rig.term).contains("orchard")
+    });
+    press(&rig.term, &["Enter"]);
+    inside("pi", "orchard");
+    back(&pi.server, "orchard");
+
+    // Both servers may use the same raw session ID: the host is part of the destination.
+    for (host, session, server) in [
+        ("studio", "garden", &rig.far.server),
+        ("pi", "orchard", &pi.server),
+        ("studio", "garden", &rig.far.server),
+    ] {
+        press(&rig.term, &["C-l"]);
+        inside(host, session);
+        back(server, session);
+    }
+
+    rig.far
+        .server
+        .tmux_ok(&["new-session", "-d", "-s", "meadow"]);
+    expect_screen(&rig, "a third session on the list", |screen| {
+        screen.contains("meadow")
+    });
+    press(&rig.term, &["3"]);
+    expect(&rig, "the cursor on meadow", || {
+        selected_row(&rig.term).contains("meadow")
+    });
+    press(&rig.term, &["Enter"]);
+    inside("studio", "meadow");
+    back(&rig.far.server, "meadow");
+    for session in ["garden", "meadow", "garden"] {
+        press(&rig.term, &["C-l"]);
+        inside("studio", session);
+        back(&rig.far.server, session);
+    }
+    press(&rig.term, &["Q"]);
+    expect(&rig, "the app ending", || records(&rig.mac).is_empty());
+}
+
 /// The config with `studio` and, when `pi` is given, `pi`, as a person edits it, under the depth `all`.
 fn machines_config(extra: &str, pi: bool) -> String {
     format!(

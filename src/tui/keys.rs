@@ -32,6 +32,7 @@ pub enum Action {
     MoveUp,
     NextSession,
     PreviousSession,
+    TogglePreviousSession,
     Filter,
     Shallower,
     Deeper,
@@ -62,6 +63,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("move_up", Action::MoveUp),
     ("next_session", Action::NextSession),
     ("previous_session", Action::PreviousSession),
+    ("toggle_previous_session", Action::TogglePreviousSession),
     ("filter", Action::Filter),
     ("shallower", Action::Shallower),
     ("deeper", Action::Deeper),
@@ -173,6 +175,14 @@ pub struct Keymap {
 }
 
 impl Keymap {
+    /// App-only default, added after overrides so an existing Ctrl-L binding keeps its meaning.
+    pub(crate) fn app_defaults(&mut self, keys: &Keys) {
+        let key = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        if !keys.bindings.contains_key("toggle_previous_session") && self.lookup(key).is_none() {
+            self.bind(key.code, key.modifiers, Action::TogglePreviousSession);
+        }
+    }
+
     /// The action bound to `key`, if any.
     pub fn lookup(&self, key: KeyEvent) -> Option<Action> {
         let normalized = normalize(key);

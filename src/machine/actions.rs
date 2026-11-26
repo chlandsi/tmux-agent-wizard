@@ -102,6 +102,7 @@ pub fn remote_argv(action: &Action) -> Vec<String> {
         // No verb over there: going somewhere is the app's own business, and the rest are about
         // this machine's own tmux (there is no window-close action to send either).
         Action::Jump { .. }
+        | Action::TogglePreviousSession
         | Action::SwitchWorkspace { .. }
         | Action::OpenProject { .. }
         | Action::NextUp { .. }

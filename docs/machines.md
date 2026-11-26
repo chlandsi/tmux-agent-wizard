@@ -83,6 +83,26 @@ Within one machine you move as tmux moves you. Between machines you go back to t
 
 The connection to a machine's tmux ends with the app, however the app ends: even when `taw app` and its supervisor are both killed with `kill -9`, the ssh that carried you in is hung up within two seconds and does not stay beside your shell. Killing only the app's child leaves you where you are, as before: the supervisor waits for the attach and starts the list again when you detach.
 
+### Previous session across machines
+
+Back on the app's list, `Ctrl-L` immediately attaches to the previously visited
+`(machine, tmux session)`. Return to the list and press it again to toggle back.
+For visits `A -> B -> C`, it toggles `C -> B -> C`; after a normal visit to `D`,
+it toggles between `D` and the session you just left. Selecting another pane of
+the current session does not replace the previous destination.
+
+The pair is kept for this run of the app, using session IDs so renames do not
+change the destination. A first press with no previous session says
+`no previous session`. A disconnected host, a deleted session or an attach that
+fails before going in shows the usual error and keeps the pair, so you can retry.
+Moving the cursor or cancelling a picker does not change it.
+
+This is a shortcut in the list (both presets and the filter), not in an attached
+shell, agent or overlay. It uses the existing attach/SSH paths and changes no
+remote configuration. Set `[keys] toggle_previous_session = "ctrl+x"` to rebind,
+or `toggle_previous_session = []` to disable. An existing binding on `Ctrl-L`
+keeps its meaning.
+
 Next up (see "Next up") spans every machine in the app. `Tab` on the list walks the agents of every connected machine in the order drawn, this machine first. `prefix + O` on the list goes, as Enter on its row would, to the agent after the pane you last came out of, whatever a filter hides from `Tab`. In a tmux the app put you in, on this machine or another, `prefix + O` goes to the next agent of that walk: tmux moves you when it is in the same tmux, and the app takes you there at once, with no list in between, when it is on another machine.
 
 `taw app --go last` opens on the row you were last in, `--go %7` on a pane of this machine and `--go <machine>:<id>` on one of a machine's ids, as in `--go studio:%16`, and `--go <machine>:new` on a machine that has no tmux session, as in `--go studio:new`, which starts one there; anything else is refused with the usage line in the table below. `taw app --go studio:%16` waits up to 10 s for studio's first list before it goes in, so a connected machine that sends none leaves the screen blank that long. The terminal's own line is `taw app` alone.

@@ -443,6 +443,9 @@ impl<'a> App<'a> {
     /// list draws (or its session): one that is gone is not somewhere Back could go in, and the cursor
     /// does not move for it.
     pub fn enter_app_mode(&mut self, came_from: Option<String>, last: Option<&str>) {
+        if !self.is_app() {
+            self.keymap.app_defaults(&self.cfg.keys);
+        }
         // A filter typed before going in is still there on the way back and can hide the pane you were
         // in: it goes first, so the cursor is placed on the whole list.
         self.reset_filter();
@@ -1768,6 +1771,12 @@ impl<'a> App<'a> {
                 ChordOutcome::NotAChord => {}
             }
         }
+        if self.is_app()
+            && self.keymap.lookup(key) == Some(KeyAction::TogglePreviousSession)
+            && (!self.typing() || !is_text(key))
+        {
+            return Some(Action::TogglePreviousSession);
+        }
         // The letters: while they show, `a`–`e` names a row of the session the cursor is in,
         // and the key moves the cursor there and does nothing else. The hint names all five in
         // every session, so a letter that session has no row for says so
@@ -1993,6 +2002,11 @@ impl<'a> App<'a> {
             KeyAction::NextSession => self.next_session(1),
             KeyAction::PreviousSession => self.next_session(-1),
             KeyAction::Filter => self.open_filter(),
+            KeyAction::TogglePreviousSession => {
+                if self.is_app() {
+                    return Some(Action::TogglePreviousSession);
+                }
+            }
             KeyAction::Shallower => self.step_depth(-1),
             KeyAction::Deeper => self.step_depth(1),
             KeyAction::ToggleFlat => self.toggle_flat(),

@@ -45,6 +45,7 @@ One mnemonic key per action, no mode to enter first.
 | `Enter` on a machine's row | go in | on a machine's header: in the popup, this machine's is the session the popup's own client is in now; otherwise into that machine's session attached last (its first session when none says so), or, with no session there, what its `no tmux session here` row does; in the app, the terminal is lent to that machine's own tmux through ssh, at that pane (a session header: at the session); in the popup it is the doorway into the app. See "Remote machines" |
 | the popup key (`prefix + A`) inside a machine's tmux | back to the list | that machine's own key, as its plugin binds it: the app's list returns with the cursor on the pane you were in |
 | `Q` / `Ctrl-C` in the app | quit the app | `Esc` and `q` go back instead |
+| `Ctrl-L` in the app's list | toggle previous session | swaps the last two successfully visited sessions, on the same machine or across SSH hosts; available in both presets, including the filter, but not inside an overlay or an attached session |
 | `j` `k` `↑` `↓` | move one row | a machine's header is a stop like any row |
 | `J` `K` | next / previous session | jumps header to header |
 | `/` | filter | fzf-style query over the whole tree (see below); with `[ui] projects_in_filter = true` it also lists the directories `n` would offer, just under the sessions (see "Projects in the filter") |
@@ -60,7 +61,12 @@ One mnemonic key per action, no mode to enter first.
 | `?` | help | one screen: move · go · act on the row · mouse · legend |
 | `q` / `Esc` | quit | `Esc` first leaves a filter or an overlay |
 
-Back where you were is tmux's own `prefix + L`.
+Inside tmux, back where you were is tmux's own `prefix + L` (one server only).
+In standalone `taw app`, return to the list with the existing popup/detach key,
+then `Ctrl-L` swaps the last two visited destinations across machines.
+Rebind it with `[keys] toggle_previous_session = "ctrl+x"`, or disable it with
+`toggle_previous_session = []`. An existing `[keys]` binding on `Ctrl-L` wins;
+choose another key for the toggle in that case. Shell and agent shortcuts are unchanged.
 
 With several clients on one session, `Enter` and every other key that takes you somewhere
 moves the client the popup is shown on, and no other, and the session marked to go back to

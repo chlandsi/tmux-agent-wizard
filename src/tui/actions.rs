@@ -25,6 +25,8 @@ pub const NO_AGENTS: &str = "taw: no agents";
 /// Something the user asked for that changes tmux (or leaves the popup).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// The standalone app's previous (machine, session), independent of a tmux client's last session.
+    TogglePreviousSession,
     /// Focus a pane: switch the popup's client to `session`, then select the window and
     /// pane. Leaves the popup.
     Jump {
@@ -254,6 +256,9 @@ pub fn exec_at(
         // The walk starts after the pane the popup was opened from, the row the cursor
         // opened on. The action carries that pane, so nothing here reads the environment —
         // see the variant's own doc comment.
+        Action::TogglePreviousSession => {
+            Outcome::toast("previous-session toggle is only available in taw app")
+        }
         Action::NextUp { own } => return Ok(next_up(t, client, own.as_deref())),
         Action::KillPane { pane } => match may_close(t, cfg, paths, taw_bin, Closing::Pane(pane)) {
             Some(refused) => refused,
