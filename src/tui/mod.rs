@@ -136,7 +136,7 @@ pub fn run(
         app.start_on_new_session_picker();
     }
 
-    let mut screen = Screen::enter()?;
+    let mut screen = Screen::enter()?.with_git(git.clone(), paths);
     refresh(tmux, cfg, paths, &machines, &git, &mut app, origin, client);
     follow_theme(cfg, paths, taw_bin, &mut app, &mut shown);
     // taw's bar on the status line of the session the popup was opened from: `taw ui open`
@@ -596,6 +596,32 @@ fn with_machines(
 /// the alternate screen disappears with it.
 struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    git: Option<GitDisplay>,
+}
+
+struct GitDisplay {
+    worker: data::GitWorker,
+    paths: Paths,
+    view: Option<files::GitView>,
+}
+
+impl GitDisplay {
+    fn set_visible(&mut self, visible: bool) {
+        self.worker.set_visible(visible);
+        if visible {
+            if self.view.is_none() {
+                self.view = files::take_git_view(&self.paths);
+            }
+        } else {
+            self.view = None;
+        }
+    }
+}
+
+impl Drop for GitDisplay {
+    fn drop(&mut self) {
+        self.worker.set_visible(false);
+    }
 }
 
 /// The terminal is lent to a program and the screen has not been taken back: it was put away already. True from
@@ -621,7 +647,21 @@ impl Screen {
             restore();
             anyhow::anyhow!("creating the terminal: {e}")
         })?;
-        Ok(Screen { terminal })
+        Ok(Screen {
+            terminal,
+            git: None,
+        })
+    }
+
+    fn with_git(mut self, worker: data::GitWorker, paths: &Paths) -> Screen {
+        let mut git = GitDisplay {
+            worker,
+            paths: paths.clone(),
+            view: None,
+        };
+        git.set_visible(true);
+        self.git = Some(git);
+        self
     }
 }
 
@@ -924,6 +964,9 @@ fn hold_on(
 
 impl Lending for Screen {
     fn away(&mut self) {
+        if let Some(git) = &mut self.git {
+            git.set_visible(false);
+        }
         // The screen's bytes first, then one change of modes, from raw to the lent modes: raw mode shows nothing
         // typed, and the terminal is never put through modes with echo between the two.
         put_screen_away();
@@ -945,7 +988,11 @@ impl Lending for Screen {
         // back (never the cooked modes), and the found modes are not touched.
         self.terminal
             .clear()
-            .map_err(|e| anyhow::anyhow!("clearing the screen: {e}"))
+            .map_err(|e| anyhow::anyhow!("clearing the screen: {e}"))?;
+        if let Some(git) = &mut self.git {
+            git.set_visible(true);
+        }
+        Ok(())
     }
 
     fn drain(&mut self) {
@@ -1044,6 +1091,26 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lending_the_screen_releases_its_git_view_and_reopening_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            crate::paths::Paths::rooted_at(dir.path().join("config"), dir.path().join("state"));
+        let mut display = super::GitDisplay {
+            worker: super::data::GitWorker::new(std::time::Duration::from_secs(60)),
+            paths: paths.clone(),
+            view: None,
+        };
+        display.set_visible(true);
+        assert!(super::files::git_visible(&paths));
+        display.set_visible(false);
+        assert!(!super::files::git_visible(&paths));
+        display.set_visible(true);
+        assert!(super::files::git_visible(&paths));
+        drop(display);
+        assert!(!super::files::git_visible(&paths));
+    }
+
     /// A pty pair of the test's own, closed when the value drops (a failed assert too).
     struct Pty {
         master: libc::c_int,

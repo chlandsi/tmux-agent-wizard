@@ -278,6 +278,7 @@ enum Item {
 /// What a connection's thread is told.
 enum Input {
     Up(Up),
+    GitVisible(bool),
     Wake,
     Stop,
     /// From the reader of connection number `serial`: a line from an earlier connection is stale.
@@ -291,6 +292,7 @@ enum Input {
 /// the thread, the ssh child it started and every helper of it.
 pub struct ConnHandle {
     input: Sender<Input>,
+    git_visible: AtomicBool,
     heard: Arc<AtomicU64>,
     /// Set when the thread is told to end: a look at the shared connection that is running then ends
     /// what it started at once, instead of leaving it behind.
@@ -329,6 +331,7 @@ pub(crate) fn spawn_since(
         heard: Arc::clone(&heard),
         stopping: Arc::clone(&stopping),
         walk: None,
+        git_visible: false,
         serial: 0,
         gone: false,
     };
@@ -342,6 +345,7 @@ pub(crate) fn spawn_since(
         .ok();
     ConnHandle {
         input,
+        git_visible: AtomicBool::new(false),
         heard,
         stopping,
         thread,
@@ -350,6 +354,12 @@ pub(crate) fn spawn_since(
 }
 
 impl ConnHandle {
+    pub(crate) fn set_git_visible(&self, visible: bool) {
+        if self.git_visible.swap(visible, Ordering::Relaxed) != visible {
+            let _ = self.input.send(Input::GitVisible(visible));
+        }
+    }
+
     /// Sends a line to the machine's feed when it is connected. A walk is kept and sent again with
     /// every lease line, and once the connection is up again.
     pub fn send(&self, line: Up) {
@@ -472,6 +482,7 @@ struct Conn {
     live: Liveness,
     /// The last walk the app sent, said again with every lease line.
     walk: Option<wire::WalkLine>,
+    git_visible: bool,
     serial: u64,
     /// The app is not listening any more.
     gone: bool,
@@ -528,6 +539,7 @@ impl Conn {
                 Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
                 Ok(Input::Wake) => self.live.wake(Instant::now()),
                 Ok(Input::Up(Up::Walk(walk))) => self.walk = Some(walk),
+                Ok(Input::GitVisible(visible)) => self.git_visible = visible,
                 Ok(Input::Up(Up::Lease(_)) | Input::Feed { .. })
                 | Err(RecvTimeoutError::Timeout) => {}
             }
@@ -607,6 +619,12 @@ impl Conn {
             match self.rx.recv_timeout(until.saturating_duration_since(now)) {
                 Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => break End::Stop,
                 Ok(Input::Wake) => {}
+                Ok(Input::GitVisible(visible)) => {
+                    self.git_visible = visible;
+                    if hello.is_some() {
+                        self.say_lease(&lines);
+                    }
+                }
                 Ok(Input::Up(up)) => {
                     if let Up::Walk(walk) = &up {
                         self.walk = Some(walk.clone());
@@ -723,6 +741,7 @@ impl Conn {
     fn say_lease(&self, lines: &Sender<String>) {
         let lease = Up::Lease(wire::LeaseLine {
             holder: self.ctx.holder.clone(),
+            git_visible: self.git_visible,
         });
         let _ = lines.send(render_up(&lease));
         if let Some(walk) = &self.walk {

@@ -144,6 +144,8 @@ pub struct Left {
 #[serde(default)]
 pub struct LeaseLine {
     pub holder: String,
+    /// At least one app or popup is displaying this connection's git data.
+    pub git_visible: bool,
 }
 
 /// `{"type":"walk","you":"studio","stops":["%7","studio:%16","pi:%3"]}`: the app's walk of every machine's
@@ -773,6 +775,7 @@ mod tests {
         for line in [
             Up::Lease(LeaseLine {
                 holder: "laptop-9".into(),
+                git_visible: true,
             }),
             Up::Walk(WalkLine {
                 you: "studio".into(),
