@@ -660,6 +660,10 @@ pub fn app_help(
         match entry {
             Help::Keys(groups, _) if groups == [&[KeyAction::Go][..]] => {
                 out.push(Help::Keys(groups, "go in to the row under the cursor"));
+                out.push(Help::Keys(
+                    &[&[KeyAction::TogglePreviousSession]],
+                    "toggle the last two visited sessions, across machines",
+                ));
                 // The quit action's own line, said here and dropped where the popup has it: by Esc
                 // where Esc is a quit key (with the modal `q` beside it when that is
                 // the only other), else by the key the keymap names it by.

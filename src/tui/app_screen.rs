@@ -7,6 +7,7 @@
 //! the prefix chord, `--from`) is left out, and the top line ([`super::view`]) is the app's own.
 
 mod machine;
+mod navigation;
 mod remote_actions;
 mod remote_preview;
 mod toasts;
@@ -363,6 +364,7 @@ pub fn run_app(
         // The session the doorway's client was in is where the first attach comes from.
         last_attached: back.map(str::to_string),
         before_attached: None,
+        navigation: navigation::History::default(),
     };
     // Said once the first frame is drawn, so that its few seconds are not spent starting up.
     let mut doubt = doubt;
@@ -562,6 +564,8 @@ struct Feed<'a> {
     /// said it, an id or `=name`): the next attach goes through it when its target is `last_attached` itself (a client
     /// cannot come from the session it lands on) or `last_attached` is gone.
     before_attached: Option<String>,
+    /// Successfully visited sessions across all machines, separate from this Mac's tmux client history.
+    navigation: navigation::History,
 }
 
 /// How long this Mac's walk file is left as it is when the walk has not changed: the notification key takes
@@ -892,6 +896,9 @@ impl Feed<'_> {
         screen: &mut impl Lending,
         action: &actions::Action,
     ) -> anyhow::Result<()> {
+        if let actions::Action::TogglePreviousSession = action {
+            return self.toggle_previous_session(app, screen);
+        }
         // An action on a machine's row is that machine's to do: this Mac's tmux and hooks are not asked.
         if let Some((machine, raw)) = remote_actions::unprefixed(action) {
             self.perform_remote(app, &machine, &raw, action);
@@ -1105,7 +1112,7 @@ impl Feed<'_> {
             },
         )?;
         let back_in = back_in.flatten();
-        self.left_from(back_in.as_ref(), target_id, came_from);
+        self.left_from(back_in.as_ref(), target_id.clone(), came_from);
         if signalled() || self.record.orphaned() {
             // When the screen was not taken back (`lend_through` skipped it) it is the shell's now; when the
             // client ended by itself and the screen was taken back before the signal came, it is still the app's.
@@ -1127,6 +1134,15 @@ impl Feed<'_> {
         // wait to go into a session a machine made for `n` is over, so the app does not go there on its own when
         // it is back. Its toast stays.
         if failure.is_none() || back_in.is_some() {
+            for session in [target_id, self.last_attached.clone()]
+                .into_iter()
+                .flatten()
+            {
+                self.navigation.visited(navigation::Destination {
+                    machine: None,
+                    session,
+                });
+            }
             self.remote.went_in_somewhere();
         }
         // A line that says where to go next is acted on at once, with the list not drawn: the person pressed
@@ -2960,6 +2976,7 @@ mod tests {
             own_pane: None,
             last_attached: None,
             before_attached: None,
+            navigation: navigation::History::default(),
         }
     }
 
