@@ -1,5 +1,6 @@
 //! The app's top line: what it is and how many sessions and agents it lists on the left, the clock on
-//! the right. A toast takes the left's place. What needs you is on the list's border, and each machine
+//! the right. The build's version follows the name when there is room. A toast takes the left's
+//! place. What needs you is on the list's border, and each machine
 //! that is away says so on its own header; only an away machine no header names (a flat list, a
 //! filter or a view that hides it) is named here, before the clock; with two machines or more the
 //! left leads with their count; on a narrow line the clock goes first, then the machine count, then the
@@ -142,10 +143,14 @@ pub(super) fn app_top_line(app: &App, width: u16) -> Line<'static> {
         width
     };
     // The machine count stays while the whole left fits; else it goes and the rest is cut as before.
-    let left = match wide {
+    let mut left = match wide {
         Some(wide) if line_width(&wide) <= room => wide,
         _ => left,
     };
+    let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+    if toast.is_none() && usize::from(line_width(&left)) + version.width() <= usize::from(room) {
+        left.spans.insert(1, Span::styled(version, dim));
+    }
     let mut spans = truncate_line(left, room, theme.dim).spans;
     if show_right {
         let used: usize = spans.iter().map(|s| s.content.width()).sum();
@@ -207,12 +212,19 @@ mod tests {
         let agents = a.bar_counts().agents;
         let ms = a.wall_ms();
         let clock = clock_text(ms, crate::session::restore::local_offset(ms / 1000));
-        assert!(line.starts_with(" taw app  \u{b7}  "), "{line:?}");
+        assert!(
+            line.starts_with(concat!(
+                " taw app v",
+                env!("CARGO_PKG_VERSION"),
+                "  \u{b7}  "
+            )),
+            "{line:?}"
+        );
         assert!(line.contains(&format!("{sessions} sessions")), "{line:?}");
         assert!(line.contains(&format!("{agents} agents")), "{line:?}");
         assert_eq!(line.chars().count(), 150, "{line:?}");
-        // The left holds the name and the two counts and nothing else: nothing that needs you, no
-        // machines, no state counts.
+        // The left holds the name, version and two counts: nothing that needs you, no machines,
+        // no state counts.
         let left_end =
             line.find(&format!("{agents} agents")).unwrap() + format!("{agents} agents").len();
         assert!(line[left_end..].trim().ends_with(&clock), "{line:?}");
@@ -270,7 +282,10 @@ mod tests {
         );
         let line = text(&app_top_line(&a, 150));
         assert!(
-            line.starts_with(&format!(" taw app  \u{b7}  {left}")),
+            line.starts_with(&format!(
+                " taw app v{}  \u{b7}  {left}",
+                env!("CARGO_PKG_VERSION")
+            )),
             "{line:?}"
         );
         let bar = crate::cli::status_bar::bar_format(&a.theme, &counts);
@@ -777,6 +792,38 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
+    }
+
+    #[test]
+    fn the_app_shows_the_build_version_only_when_it_fits_beside_the_counts() {
+        let cfg = cfg();
+        let mut a = app(&cfg);
+        let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+        let lines = screen(&mut a, 150, 30);
+        assert!(lines[0].contains(version), "{:?}", lines[0]);
+
+        let counts = a.bar_counts();
+        let left = Line::from(left_spans(&a, &counts, false));
+        let width = line_width(&left);
+        let narrow = text(&app_top_line(&a, width));
+        assert_eq!(narrow, text(&left));
+        assert!(!narrow.contains(version), "{narrow:?}");
+
+        let wider = text(&app_top_line(&a, width + version.width() as u16 + 7));
+        assert!(wider.contains(version), "{wider:?}");
+        assert!(
+            wider.contains(&counted(counts.sessions, "session")),
+            "{wider:?}"
+        );
+        assert!(
+            wider.contains(&counted(counts.agents, "agent")),
+            "{wider:?}"
+        );
+
+        a.toast("updating connections");
+        let toast = text(&app_top_line(&a, 150));
+        assert!(toast.contains("updating connections"), "{toast:?}");
+        assert!(!toast.contains(version), "{toast:?}");
     }
 
     /// On a narrow terminal, where the hints keep two lines and the rest are dropped, the app's two ways out
