@@ -120,7 +120,10 @@ after tmux's own pane/window/session fields; the code and this table are the sam
 
 | Option | Meaning |
 |---|---|
-| `@agent_wizard_status` | the status rail text, tmux-format styled, e.g. `#[fg=yellow]⏸1 #[fg=blue]⏵3 #[fg=green]✓2` (non-zero states only). Written by the watcher after every transition, by `taw seen` when it turns `done` back into `idle`, and by `taw status refresh` |
+| `@agent_wizard_status` | the status rail text, tmux-format styled, e.g. `#[fg=yellow]⏸1 #[fg=blue]⏵3 #[fg=green]✓2` (non-zero states only). Uses the notification lease holder's fresh app-wide counts, carried in the optional `status` field of its walk; otherwise the local server's counts. Updated by app/feed ticks, watchers, `taw seen`, and `taw status refresh` |
+| `@agent_wizard_local_status` | the same rail restricted to this server's panes, regardless of the app summary |
+| `@agent_wizard_blocked` | the blocked count for the effective status summary, a number (`0` is false in a tmux conditional) |
+| `@agent_wizard_status_scope` | `app` for a fresh app summary, `local` otherwise. Walk and lease must both be younger than 15 seconds and the lease holder must not be known gone; watchers check every five seconds even in quiet shell panes |
 | `@agent_wizard_version` | binary version that installed hooks (idempotency marker for the plugin script) |
 | `@agent_wizard_installing` | set by the plugin script while `scripts/auto-install.sh` downloads `taw` in the background, or refreshes a downloaded one, and cleared when it ends, so that a second load meanwhile starts no second download |
 | `@agent_wizard_restoring` | set by `taw session restore` while it runs, to `<pid> <unix time>`: its process id and when it began. `taw session autosave` saves nothing while it is set by a process that is still there, and the restore clears it when it ends. A restore that is killed cannot clear it, so a mark whose process has gone, or that is ten minutes old (a process id can be reused), is ignored |

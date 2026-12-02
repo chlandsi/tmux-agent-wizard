@@ -1198,7 +1198,7 @@ pub fn mark_unseen_then(
     if !after.marked_unread() {
         return Ok(Some(state::UNSEEN_CHANGED));
     }
-    rail::refresh(t, cfg)?;
+    rail::refresh(t, cfg, paths)?;
     if let Err(err) = crate::session::autosave_touch(paths) {
         warn!("requesting a session autosave failed: {err:#}");
     }
@@ -1265,7 +1265,7 @@ pub fn mark_seen_then(
         unix_seconds(),
     )?;
     after_write();
-    rail::refresh(t, cfg)?;
+    rail::refresh(t, cfg, paths)?;
     // Same as any other state change: the saved snapshot is now behind.
     if let Err(err) = crate::session::autosave_touch(paths) {
         warn!("requesting a session autosave failed: {err:#}");
@@ -1437,9 +1437,26 @@ impl Watcher<'_> {
         let mut failures: u32 = 0;
         // Set after a failed read: a due read waits for this before retrying.
         let mut retry_after: Option<Instant> = None;
+        let mut next_status = Instant::now();
 
         loop {
             let now = Instant::now();
+            if now >= next_status {
+                if self.paths.walks_dir().exists()
+                    && crate::machine::files::app_status(
+                        self.paths,
+                        crate::machine::files::now_ms(),
+                    )
+                    .is_none()
+                {
+                    match self.t.get_global_option("@agent_wizard_status_scope") {
+                        Ok(scope) if scope.as_deref() == Some("app") => self.refresh_rail(),
+                        Ok(_) => {}
+                        Err(err) => warn!("checking the status summary's scope failed: {err:#}"),
+                    }
+                }
+                next_status = Instant::now() + Duration::from_secs(5);
+            }
             // `self.last_read` is `None` until the first read succeeds, which makes that
             // read due at once: a watcher attached to a pane that is *already* running an
             // agent must classify it without waiting for it to say something, and a
@@ -1499,13 +1516,9 @@ impl Watcher<'_> {
                 continue;
             }
 
-            // `None` means nothing is owed: no output since the last read and no agent to
-            // re-check, so block until the pane says something. This is why an agentless
-            // pane costs nothing.
-            let received = match due {
-                Some(due) => rx.recv_timeout(due.saturating_duration_since(now)),
-                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            };
+            // Even a quiet shell must retire a crashed app's cross-machine status.
+            let wake_at = due.map_or(next_status, |due| due.min(next_status));
+            let received = rx.recv_timeout(wake_at.saturating_duration_since(now));
             match received {
                 Ok(Wake::Output(chunk)) => {
                     if stream.feed(&chunk, Instant::now()) {
@@ -2866,7 +2879,7 @@ impl Watcher<'_> {
     /// Recomputes `@agent_wizard_status`. A failure here loses a status-line update, not
     /// the transition that caused it, so it is logged and swallowed.
     fn refresh_rail(&self) {
-        match rail::refresh(self.t, &self.cfg) {
+        match rail::refresh(self.t, &self.cfg, self.paths) {
             Ok(text) => debug!("rail: {text:?}"),
             Err(err) => warn!("refreshing the status rail failed: {err:#}"),
         }

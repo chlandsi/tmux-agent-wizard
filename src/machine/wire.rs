@@ -156,6 +156,9 @@ pub struct LeaseLine {
 pub struct WalkLine {
     pub you: String,
     pub stops: Vec<String>,
+    /// State counts across connected machines, absent from older apps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<crate::rail::Counts>,
 }
 
 /// One tmux session ([`SpaceRow`]).
@@ -780,6 +783,10 @@ mod tests {
             Up::Walk(WalkLine {
                 you: "studio".into(),
                 stops: vec!["%7".into(), "studio:%16".into(), "pi:%3".into()],
+                status: Some(crate::rail::Counts {
+                    blocked: 1,
+                    ..Default::default()
+                }),
             }),
         ] {
             let text = serde_json::to_string(&line).unwrap();
@@ -806,6 +813,7 @@ mod tests {
         let line = Up::Walk(WalkLine {
             you: "studio".into(),
             stops: vec!["%7".into(), "studio:%16".into(), "pi:%3".into()],
+            status: None,
         });
         assert_eq!(
             serde_json::to_string(&line).unwrap(),

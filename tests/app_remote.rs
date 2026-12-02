@@ -18,6 +18,91 @@ use common::{Server, ServerOptions, taw_bin, wait_for};
 use taw::machine::words;
 use taw::tui::CONFIG_UNCHANGED_LOG;
 
+#[test]
+fn global_status_updates_while_attached_and_excludes_a_disconnected_machine() {
+    let _own = Owned::new();
+    let rig = rig();
+    let local = rig.mac.pane();
+    let remote = rig.far.server.pane_of("garden:main");
+    let mark = |server: &Server, pane: &str, state: &str| {
+        server.tmux_ok(&["set-option", "-p", "-t", pane, "@agent_kind", "claude"]);
+        server.tmux_ok(&["set-option", "-p", "-t", pane, "@agent_state", state]);
+    };
+    let option = |server: &Server, name: &str| {
+        server
+            .tmux(&["show-options", "-gv", name])
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    mark(&rig.mac, &local, "blocked");
+    mark(&rig.far.server, &remote, "working");
+    rig.far.server.tmux_ok(&[
+        "set-option",
+        "-g",
+        "status-right",
+        " #{@agent_wizard_status}",
+    ]);
+    rig.far.server.tmux_ok(&[
+        "set-option",
+        "-g",
+        "status-style",
+        "bg=#{?@agent_wizard_blocked,colour220,colour234},fg=white",
+    ]);
+    let _pid = start_app(&rig);
+    expect(&rig, "the same aggregate status on both servers", || {
+        option(&rig.mac, "@agent_wizard_blocked") == "1"
+            && option(&rig.far.server, "@agent_wizard_blocked") == "1"
+            && option(&rig.mac, "@agent_wizard_status")
+                == option(&rig.far.server, "@agent_wizard_status")
+    });
+    go_in_at(&rig, "0:main");
+    assert_eq!(
+        rig.far
+            .server
+            .tmux_ok(&["display-message", "-p", "#{E:status-style}"])
+            .trim(),
+        "bg=colour220,fg=white"
+    );
+    mark(&rig.mac, &local, "working");
+    expect(
+        &rig,
+        "status changing while the remote client has the terminal",
+        || {
+            option(&rig.far.server, "@agent_wizard_blocked") == "0"
+                && option(&rig.far.server, "@agent_wizard_status").contains("2")
+        },
+    );
+    assert_eq!(
+        rig.far
+            .server
+            .tmux_ok(&["display-message", "-p", "#{E:status-style}"])
+            .trim(),
+        "bg=colour234,fg=white"
+    );
+    press(&rig.term, &["F5"]);
+    expect_screen(&rig, "the app list again", |screen| {
+        screen.contains(" taw app")
+    });
+    mark(&rig.far.server, &remote, "blocked");
+    expect(
+        &rig,
+        "a remote request included in the local status",
+        || option(&rig.mac, "@agent_wizard_blocked") == "1",
+    );
+    rig.stand_in.fail_as("studio", Failure::Refused);
+    kill_recorded(rig.stand_in.pids()[0], "feed");
+    expect(&rig, "the offline request no longer counted", || {
+        option(&rig.mac, "@agent_wizard_blocked") == "0"
+            && option(&rig.mac, "@agent_wizard_status")
+                == option(&rig.mac, "@agent_wizard_local_status")
+    });
+    press(&rig.term, &["Q"]);
+    expect(&rig, "local status restored when the app ends", || {
+        option(&rig.mac, "@agent_wizard_status_scope") == "local"
+    });
+}
+
 /// Everything a test of going into studio has: the terminal, this Mac, studio and the stand-in.
 struct Rig {
     term: Server,

@@ -266,6 +266,26 @@ styled, e.g. `⏸1 ⏵3 ✓2`, that you add yourself:
 set -ag status-right ' #{@agent_wizard_status}'
 ```
 
+With `taw app` keeping connections, this summarizes all connected machines and is
+published to each machine's server, including while you are attached. A machine
+whose taw has not been updated keeps its machine-only summary. Without a fresh
+app summary, it falls back to the current server's agents.
+`@agent_wizard_local_status` always stays machine-only;
+`@agent_wizard_status_scope` says `app` or `local`.
+
+For a yellow status bar whenever any connected agent is blocked, put this after
+your theme settings (theme-specific segment backgrounds may still override it):
+
+```tmux
+set -g status-style 'bg=#{?@agent_wizard_blocked,colour220,colour234},fg=#{?@agent_wizard_blocked,black,white}'
+set -g status-interval 1
+```
+
+`@agent_wizard_blocked` is a count (`0` is false), not a parsed glyph. It has the
+same scope as `@agent_wizard_status`. For plain text, add
+`#{?@agent_wizard_blocked,Agents: waiting for input,Agents: none blocked}` to your
+status line. `taw status show` and `taw status refresh` use that same summary too.
+
 For a per-pane label instead (e.g. in `pane-border-format`), the plain tmux
 options `#{@agent_kind}` and `#{@agent_state}` are readable in any pane-scoped
 format string; `taw` sets them on every pane that has a detected agent. See

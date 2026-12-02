@@ -339,6 +339,7 @@ pub fn run_app(
     let hub = Machines::start(conn_ctx(paths, &server), machines.clone());
     let git = data::GitWorker::new(Duration::from_secs(cfg.ui.git_refresh_seconds));
     let screen_git = git.clone();
+    let _restore_status = crate::rail::Restore(tmux, cfg, paths);
     let mut feed = Feed {
         tmux,
         cfg,
@@ -354,6 +355,9 @@ pub fn run_app(
         lefts: Vec::new(),
         entering: None,
         walk_said: None,
+        status_said: None,
+        status_read: None,
+        status: crate::rail::Publisher::default(),
         toasts: toasts::Toaster::new(paths, taw_bin),
         remote_preview: remote_preview::RemotePreview::default(),
         remote: remote_actions::Rows::default(),
@@ -543,6 +547,9 @@ struct Feed<'a> {
     entering: Option<machine::Entering>,
     /// The walk this app last said, and when ([`Feed::say_walk`]).
     walk_said: Option<(Vec<String>, Instant)>,
+    status_said: Option<crate::rail::Counts>,
+    status_read: Option<Instant>,
+    status: crate::rail::Publisher,
     /// What the toasts need: this Mac's events tail, the top line's words, who was live.
     toasts: toasts::Toaster,
     /// The reads of the pane under the cursor when it is a machine's ([`remote_preview`]).
@@ -643,6 +650,7 @@ impl Feed<'_> {
                     // The word it had is of a server that is gone: the next one is read when it is up, and
                     // the connections start again with it ([`Feed::follow_the_server`]).
                     self.server.clear();
+                    self.status.forget();
                 }
             }
         }
@@ -686,6 +694,7 @@ impl Feed<'_> {
     fn refresh_data(&mut self, app: &mut App) {
         let (snap, worktrees) = self.combined();
         self.say_walk(&snap, Instant::now());
+        self.publish_status();
         for words in self.toasts.no_session_news(&snap) {
             app.toast(words);
         }
@@ -737,12 +746,30 @@ impl Feed<'_> {
     /// the machine stalls).
     fn say_walk(&mut self, snap: &Snapshot, now: Instant) {
         if self.machines.is_empty() {
+            if self.status_said.take().is_some() {
+                files::write_walk(self.paths, self.record.holder(), "", &[], files::now_ms());
+                self.status.update(
+                    self.tmux,
+                    self.cfg,
+                    self.paths,
+                    crate::rail::snapshot_counts(&self.local.snap),
+                );
+            }
             return;
         }
         let stops = walk::stops(snap);
-        let due = walk_due(self.walk_said.as_ref(), &stops, now);
+        let status = crate::rail::snapshot_counts(snap);
+        let due = if self.status_said != Some(status) {
+            WalkDue::Send
+        } else {
+            walk_due(self.walk_said.as_ref(), &stops, now)
+        };
         if due == WalkDue::Nothing {
             return;
+        }
+        if due == WalkDue::File {
+            // A server can restart between reads without an observed gap.
+            self.status.forget();
         }
         if due == WalkDue::Send {
             let views = self.hub.views();
@@ -750,33 +777,49 @@ impl Feed<'_> {
                 if views.get(at).is_some_and(|view| view.this_server) {
                     continue;
                 }
-                self.hub.send_walk(at, &machine.name, &stops);
+                self.hub
+                    .send_walk_with_status(at, &machine.name, &stops, Some(status));
             }
         }
-        files::write_walk(
+        files::write_walk_with_status(
             self.paths,
             self.record.holder(),
             "",
             &stops,
+            Some(status),
             files::now_ms(),
         );
         self.walk_said = Some((stops, now));
+        self.status_said = Some(status);
     }
 
-    /// While a client has the terminal no tick runs, so the walk is looked at here, every
-    /// [`WALK_FILE_EVERY`]: what needs you changes while you are away, and the key in the client reads it.
+    fn publish_status(&mut self) {
+        if self.machines.is_empty() {
+            return;
+        }
+        self.status.update(
+            self.tmux,
+            self.cfg,
+            self.paths,
+            crate::rail::snapshot_counts(&self.local.snap),
+        );
+        self.status_read = Some(Instant::now());
+    }
+
+    /// Keep agent counts and the walk live while a client has the terminal too.
     fn keep_walk(&mut self) {
         if self.machines.is_empty()
             || self
-                .walk_said
+                .status_read
                 .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() < WALK_FILE_EVERY)
+                .is_some_and(|at| at.elapsed() < TICK)
         {
             return;
         }
         self.read_local();
         let (snap, _) = self.combined();
         self.say_walk(&snap, Instant::now());
+        self.publish_status();
     }
 
     /// While this Mac has no tmux server its word is empty (a read that finds none empties it), and a machine
@@ -2968,6 +3011,9 @@ mod tests {
             lefts: Vec::new(),
             entering: None,
             walk_said: None,
+            status_said: None,
+            status_read: None,
+            status: crate::rail::Publisher::default(),
             toasts: toasts::Toaster::new(paths, Path::new("/nonexistent/taw")),
             remote_preview: remote_preview::RemotePreview::default(),
             remote: remote_actions::Rows::default(),
@@ -5456,6 +5502,39 @@ mod tests {
         feed.hub = Machines::follow(conn_ctx(paths, ""), machines.clone());
         feed.machines = machines;
         feed
+    }
+
+    #[test]
+    fn state_counts_are_sent_even_when_the_attention_walk_did_not_change() {
+        use crate::cli::test_support::{Stub, stub_tmux};
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let paths = paths_in(dir.path());
+        let cfg = Config::default();
+        let mut feed = feed_with(&tmux, &cfg, &paths, two_machines());
+        let mut snap = Snapshot {
+            agents: vec![data::AgentRow {
+                pane_id: "%7".into(),
+                state: Some(crate::store::AgentState::Working),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let now = Instant::now();
+        feed.say_walk(&snap, now);
+        let before = feed.hub.walk_said(0).unwrap().clone();
+        snap.agents[0].state = Some(crate::store::AgentState::Idle);
+        feed.say_walk(&snap, now + Duration::from_millis(100));
+        let after = feed.hub.walk_said(0).unwrap();
+        assert_eq!(before.stops, after.stops);
+        assert_eq!(after.status.unwrap().working, 0);
+        assert_eq!(after.status.unwrap().idle, 1);
+        assert_eq!(
+            files::read_walk(&paths, feed.record.holder())
+                .unwrap()
+                .status,
+            after.status,
+        );
     }
 
     #[test]

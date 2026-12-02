@@ -1026,6 +1026,7 @@ mod tests {
             stops: stops.iter().map(|stop| stop.to_string()).collect(),
             at,
             holder: String::new(),
+            status: None,
         }
     }
 

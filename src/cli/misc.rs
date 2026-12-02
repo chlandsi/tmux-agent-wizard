@@ -57,7 +57,8 @@ fn counts_json(counts: &rail::Counts) -> Value {
 
 fn show(ctx: &Ctx) -> anyhow::Result<Value> {
     let panes = common::list_panes(&ctx.tmux)?;
-    let counts = rail::counts(&panes);
+    let counts = crate::machine::files::app_status(&ctx.paths, crate::machine::files::now_ms())
+        .unwrap_or_else(|| rail::counts(&panes));
     Ok(json!({
         "text": rail::render(&counts, ctx.cfg.ui.status_indicators),
         "counts": counts_json(&counts),
@@ -65,8 +66,9 @@ fn show(ctx: &Ctx) -> anyhow::Result<Value> {
 }
 
 fn refresh(ctx: &Ctx) -> anyhow::Result<Value> {
-    let text = rail::refresh(&ctx.tmux, &ctx.cfg)?;
-    let counts = rail::counts(&common::list_panes(&ctx.tmux)?);
+    let text = rail::refresh(&ctx.tmux, &ctx.cfg, &ctx.paths)?;
+    let counts = crate::machine::files::app_status(&ctx.paths, crate::machine::files::now_ms())
+        .unwrap_or(rail::counts(&common::list_panes(&ctx.tmux)?));
     Ok(json!({
         "text": text,
         "counts": counts_json(&counts),
