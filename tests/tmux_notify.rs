@@ -234,8 +234,10 @@ fn is_background_is_true_while_the_attached_terminal_has_lost_focus() {
 fn rail_refresh_writes_empty_string_with_no_agents_and_updates_after_a_transition() {
     let s = Server::start();
     let cfg = Config::default();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::rooted_at(dir.path().join("config"), dir.path().join("state"));
 
-    let text = rail::refresh(&s.0, &cfg).unwrap();
+    let text = rail::refresh(&s.0, &cfg, &paths).unwrap();
     assert_eq!(text, "");
     assert_eq!(
         s.0.get_global_option("@agent_wizard_status").unwrap(),
@@ -254,7 +256,7 @@ fn rail_refresh_writes_empty_string_with_no_agents_and_updates_after_a_transitio
     )
     .unwrap();
 
-    let text = rail::refresh(&s.0, &cfg).unwrap();
+    let text = rail::refresh(&s.0, &cfg, &paths).unwrap();
     assert!(text.contains('1'), "expected a count of 1 in {text:?}");
     assert_eq!(
         s.0.get_global_option("@agent_wizard_status").unwrap(),

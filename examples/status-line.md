@@ -8,14 +8,55 @@ place yourself. Three ways to use them, from least to most involved.
 ## 1. `status-left` / `status-right` token
 
 The opt-in "compact status rail" (herdr's collapsed status summary): one glyph and
-count per non-zero agent state across the whole server, e.g.
+count per non-zero agent state, e.g.
 `⏸1 ⏵3 ✓2` (blocked 1, working 3, done 2; idle and unknown are omitted here
 because they're zero). Colour and glyph style (`dots` vs `symbols`) follow
 `[ui] status_indicators` in `config.toml`.
 
+While `taw app` keeps machine connections, this counts agents on this machine and
+every connected machine, and is published on each machine's own tmux server. It
+keeps updating while you are attached, not just while the list is open.
+Disconnected machines' cached rows are not counted. Update taw on each machine
+to get the shared status there; older versions keep showing only their own agents.
+With multiple apps, the app holding that server's notification lease supplies its
+summary. Without a fresh app summary, it falls back to that server's own agents.
+
 ```tmux
 set -ag status-right ' #{@agent_wizard_status}'
 ```
+
+To prepend it, put this after the configuration that sets your normal `status-right`:
+
+```tmux
+set -gF status-right '##{@agent_wizard_status} | #{status-right}'
+```
+
+`##` keeps the token live rather than expanding it when the config loads. A reload
+duplicates the prefix unless the earlier configuration resets `status-right`.
+
+### Colour the bar when an agent needs input
+
+`@agent_wizard_blocked` is the blocked-agent count for the same summary (`0` is
+false in a tmux conditional). It does not depend on the glyphs or their colours:
+
+```tmux
+set -g status-style 'bg=#{?@agent_wizard_blocked,colour220,colour234},fg=#{?@agent_wizard_blocked,black,white}'
+set -g status-interval 1
+```
+
+Put it after your theme's settings. A theme's explicit segment/window backgrounds
+may override parts of the bar. For words instead of glyphs:
+
+```tmux
+set -ag status-right ' | #{?@agent_wizard_blocked,Agents: waiting for input,Agents: none blocked}'
+```
+
+`@agent_wizard_local_status` always counts only this server. The
+`@agent_wizard_status_scope` option says `app` or `local`, so you can tell which
+summary is in use. A clean app/feed exit restores the surviving app's summary or
+the local one. A stale lease or summary expires after 15 seconds; the normal pane
+watchers check every five seconds so a crashed app cannot leave its summary
+showing indefinitely.
 
 While the popup is open, taw swaps your status line for its own bar (the counts of
 sessions and agents, the machines when you list two or more, and the clock). The bar does not show this token, so the token

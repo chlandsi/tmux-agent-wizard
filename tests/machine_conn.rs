@@ -915,6 +915,10 @@ fn a_walk_is_said_at_once_and_again_with_each_lease_line() {
     conn.send(Up::Walk(wire::WalkLine {
         you: "studio".to_string(),
         stops: vec!["%7".to_string(), "pi:%3".to_string()],
+        status: Some(taw::rail::Counts {
+            blocked: 2,
+            ..Default::default()
+        }),
     }));
     let walks = |log: &Path| {
         received(log)
@@ -1752,6 +1756,7 @@ fn the_lease_goes_out_on_time_while_the_input_has_a_long_queue() {
         .map(|i| wire::WalkLine {
             you: format!("burst-{i}"),
             stops: stops.clone(),
+            status: None,
         })
         .collect();
     for walk in walks {

@@ -143,6 +143,118 @@ impl Drop for Feed {
 
 const WAIT: Duration = Duration::from_secs(10);
 
+#[test]
+fn a_quiet_shell_watcher_retires_status_after_a_feed_is_killed() {
+    let far = FarSide::new("studio");
+    let (code, attached) = far.server.taw(&["watch", "attach-all"]);
+    assert_eq!(code, 0, "{attached}");
+    let tmux = far_tmux(&far);
+    let mut feed = Feed::start(&far, &["--protocol", "1"]);
+    hello_of(&feed);
+    feed.next_state(WAIT).unwrap();
+    feed.send(r#"{"type":"lease","holder":"laptop-1"}"#);
+    feed.send(r#"{"type":"walk","you":"studio","stops":[],"status":{"blocked":2}}"#);
+    assert!(wait_for(
+        || tmux
+            .get_global_option("@agent_wizard_blocked")
+            .unwrap()
+            .as_deref()
+            == Some("2"),
+        WAIT
+    ));
+    feed.child.kill().unwrap();
+    feed.child.wait().unwrap();
+    assert!(
+        wait_for(
+            || tmux
+                .get_global_option("@agent_wizard_status_scope")
+                .unwrap()
+                .as_deref()
+                == Some("local")
+                && tmux
+                    .get_global_option("@agent_wizard_blocked")
+                    .unwrap()
+                    .as_deref()
+                    == Some("0"),
+            WAIT
+        ),
+        "a quiet pane retained a dead app's summary"
+    );
+}
+
+#[test]
+fn app_counts_drive_status_without_replacing_local_counts_and_end_with_the_feed() {
+    let far = FarSide::new("studio");
+    mark_agent(&far, &first_pane(&far));
+    let tmux = far_tmux(&far);
+    let mut feed = Feed::start(&far, &["--protocol", "1"]);
+    hello_of(&feed);
+    feed.next_state(WAIT).unwrap();
+    feed.send(r#"{"type":"lease","holder":"laptop-1"}"#);
+    feed.send(r#"{"type":"walk","you":"studio","stops":[],"status":{"blocked":2,"working":3}}"#);
+    assert!(wait_for(
+        || tmux
+            .get_global_option("@agent_wizard_blocked")
+            .unwrap()
+            .as_deref()
+            == Some("2"),
+        WAIT
+    ));
+    let expected = taw::rail::render(
+        &taw::rail::Counts {
+            blocked: 2,
+            working: 3,
+            ..Default::default()
+        },
+        taw::config::Config::default().ui.status_indicators,
+    );
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_status")
+            .unwrap()
+            .as_deref(),
+        Some(expected.as_str())
+    );
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_status_scope")
+            .unwrap()
+            .as_deref(),
+        Some("app")
+    );
+    let local = tmux
+        .get_global_option("@agent_wizard_local_status")
+        .unwrap()
+        .unwrap();
+    assert_ne!(local, expected);
+    let (code, refreshed) = far.server.taw(&["status", "refresh"]);
+    assert_eq!(code, 0, "{refreshed}");
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_status")
+            .unwrap()
+            .as_deref(),
+        Some(expected.as_str())
+    );
+    feed.close_stdin();
+    assert_eq!(feed.exit_within(WAIT), Some(0));
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_status")
+            .unwrap()
+            .as_deref(),
+        Some(local.as_str())
+    );
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_blocked")
+            .unwrap()
+            .as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        tmux.get_global_option("@agent_wizard_status_scope")
+            .unwrap()
+            .as_deref(),
+        Some("local")
+    );
+}
+
 fn far_paths(far: &FarSide) -> Paths {
     Paths::rooted_at(far.config_dir.clone(), far.state_dir.clone())
 }

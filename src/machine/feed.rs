@@ -221,7 +221,14 @@ fn listen(
                 // Whose walk it is: the holder of the lease this feed last heard (the one `lease_is_held` compares),
                 // so that a key on this machine takes a walk only from the app that holds the lease.
                 let heard = holder.lock().map(|last| last.clone()).unwrap_or_default();
-                files::write_walk(&paths, &heard, &walk.you, &walk.stops, files::now_ms());
+                files::write_walk_with_status(
+                    &paths,
+                    &heard,
+                    &walk.you,
+                    &walk.stops,
+                    walk.status,
+                    files::now_ms(),
+                );
             }
             _ => {}
         }
@@ -324,12 +331,15 @@ fn run_ticking<W: Write>(
     git.set_visible(false);
     let mut events = EventTail::at_end(paths);
     let mut last: Option<State> = None;
+    let mut status = crate::rail::Publisher::default();
+    let _restore_status = crate::rail::Restore(tmux, cfg, paths);
     loop {
         let tick = Instant::now();
         // Who the server is, every tick: a hello says so whenever it is not the one last named, before
         // the state that belongs to it.
         if let Some(now) = hello_if_changed(&said, server_word(tmux), &host) {
             said = now;
+            status.forget();
             if sink.send(&Down::Hello(said.clone())).is_err() {
                 return Ok(());
             }
@@ -347,10 +357,17 @@ fn run_ticking<W: Write>(
             None if tmux.server_start_unix().is_none() => Some(State::default()),
             None => None,
         };
-        if let Some(state) = state
-            && send_if_new(&mut sink, &mut last, state).is_err()
-        {
-            return Ok(());
+        if let Some(state) = state {
+            let local = crate::rail::count_states(
+                state
+                    .agents
+                    .iter()
+                    .map(|agent| agent.state.as_deref().and_then(|state| state.parse().ok())),
+            );
+            status.update(tmux, cfg, paths, local);
+            if send_if_new(&mut sink, &mut last, state).is_err() {
+                return Ok(());
+            }
         }
 
         if sink.last_sent.elapsed() >= PING_AFTER && sink.send(&Down::Ping).is_err() {

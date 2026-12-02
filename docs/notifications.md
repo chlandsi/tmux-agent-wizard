@@ -17,6 +17,14 @@ looking:
 | On your phone | a message through ntfy, Pushover or any command | a one-line `[hooks] notification` ([below](#notifications-on-your-phone)) |
 | Out loud | a sound file of yours | `[ui.sound] path` |
 
+The status-line count covers all connected machines while `taw app` keeps their
+connections, even while you are attached to a session. Install the updated taw on
+each machine to publish that summary there. Disconnected machines do not count;
+without a fresh app summary it falls back to the current server's agents.
+`#{@agent_wizard_blocked}` is the corresponding blocked count, for conditional
+text or colour, and `#{@agent_wizard_local_status}` keeps the machine-only view.
+See [Status token](config.md#status-token-opt-in) for configuration.
+
 The last part of a toast is a line from the agent's screen: what it asks for when it is blocked, the last line of
 what it said when it is done. The agent's own interface is never that line: not a tip, its spinner, its summary of
 the turn, its footer or a draft in its input box. An empty input box says nothing, so a done agent with no reply on

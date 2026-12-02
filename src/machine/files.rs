@@ -501,6 +501,8 @@ pub struct Walk {
     /// The lease holder (`<host>-<pid>`) whose walk this is: the app that wrote it, or on a machine the holder of
     /// the lease its feed last heard. Empty only in a file that was written by hand: such a walk is no one's.
     pub holder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<crate::rail::Counts>,
 }
 
 /// How old a walk file of another holder is when [`write_walk`] removes it.
@@ -520,6 +522,17 @@ pub fn walk_path(paths: &Paths, holder: &str) -> Option<PathBuf> {
 /// that nobody has written for [`WALK_FILE_KEPT`], so that restarts do not pile files up. An empty holder writes
 /// nothing.
 pub fn write_walk(paths: &Paths, holder: &str, you: &str, stops: &[String], now_ms: u64) {
+    write_walk_with_status(paths, holder, you, stops, None, now_ms);
+}
+
+pub fn write_walk_with_status(
+    paths: &Paths,
+    holder: &str,
+    you: &str,
+    stops: &[String],
+    status: Option<crate::rail::Counts>,
+    now_ms: u64,
+) {
     let Some(path) = walk_path(paths, holder) else {
         return;
     };
@@ -528,6 +541,7 @@ pub fn write_walk(paths: &Paths, holder: &str, you: &str, stops: &[String], now_
         you: you.to_string(),
         stops: stops.to_vec(),
         at: now_ms,
+        status,
     };
     if let Err(err) = write_json(&path, &walk) {
         log::warn!("could not write the walk: {err}");
@@ -565,6 +579,19 @@ fn remove_old_walks(paths: &Paths, keep: &Path) {
 pub fn read_walk(paths: &Paths, holder: &str) -> Option<Walk> {
     let walk: Walk = read_object(&walk_path(paths, holder)?)?;
     (walk.holder == holder).then_some(walk)
+}
+
+/// Only the live attention holder can supply the server's cross-machine status.
+pub fn app_status(paths: &Paths, now_ms: u64) -> Option<crate::rail::Counts> {
+    let lease = read_lease(paths)?;
+    if !fresh(&lease, now_ms) || holder_gone(paths, &lease.holder) {
+        return None;
+    }
+    let walk = read_walk(paths, &lease.holder)?;
+    if now_ms.abs_diff(walk.at) >= LEASE_FRESH.as_millis() as u64 {
+        return None;
+    }
+    walk.status
 }
 
 /// The longest the events file may sit unwritten past [`EVENTS_CAP`] before the next append starts it
@@ -1948,6 +1975,44 @@ mod tests {
     }
 
     #[test]
+    fn app_status_requires_the_lease_holders_fresh_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let status = crate::rail::Counts {
+            blocked: 2,
+            working: 1,
+            ..Default::default()
+        };
+        let lock = take_holder_lock(&paths, "mac-1").unwrap();
+        assert!(offer_lease(&paths, "mac-1", T0));
+        write_walk_with_status(&paths, "other-2", "", &[], Some(status), T0);
+        assert_eq!(app_status(&paths, T0), None);
+        write_walk_with_status(&paths, "mac-1", "", &[], Some(status), T0);
+        assert_eq!(app_status(&paths, T0 + 1_000), Some(status));
+        assert_eq!(app_status(&paths, T0 + 15_000), None);
+        assert!(offer_lease(&paths, "mac-1", T0 + 15_000));
+        assert_eq!(
+            app_status(&paths, T0 + 15_000),
+            None,
+            "fresh lease, stale counts"
+        );
+        write_walk_with_status(&paths, "mac-1", "", &[], Some(status), T0 + 15_000);
+        assert_eq!(app_status(&paths, T0 + 15_000), Some(status));
+        write_walk(&paths, "mac-1", "", &[], T0 + 15_000);
+        assert_eq!(
+            app_status(&paths, T0 + 15_000),
+            None,
+            "older app sends no counts"
+        );
+        write_walk_with_status(&paths, "mac-1", "", &[], Some(status), T0 + 15_000);
+        drop(lock);
+        assert_eq!(app_status(&paths, T0 + 15_000), None);
+        assert!(offer_lease(&paths, "mac-1", T0 + 15_000));
+        std::fs::write(holder_lock_path(&paths, "mac-1").unwrap(), "").unwrap();
+        assert_eq!(app_status(&paths, T0 + 15_000), None, "crashed holder");
+    }
+
+    #[test]
     fn the_walk_is_written_whole_and_read_back() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = paths_in(tmp.path());
@@ -1961,6 +2026,7 @@ mod tests {
                 stops: stops.clone(),
                 at: T0,
                 holder: "mac-7".into(),
+                status: None,
             })
         );
         // The file is exactly this: the key on a machine reads these four names.

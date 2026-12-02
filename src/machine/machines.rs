@@ -622,9 +622,20 @@ impl Machines {
     /// Only the keeper has a connection to say it on; a follower says it to the new connections when it
     /// takes them over.
     pub fn send_walk(&mut self, machine: usize, you: &str, stops: &[String]) {
+        self.send_walk_with_status(machine, you, stops, None);
+    }
+
+    pub fn send_walk_with_status(
+        &mut self,
+        machine: usize,
+        you: &str,
+        stops: &[String],
+        status: Option<crate::rail::Counts>,
+    ) {
         let walk = wire::WalkLine {
             you: you.to_string(),
             stops: stops.to_vec(),
+            status,
         };
         if let Some(kept) = self.walks.get_mut(machine) {
             *kept = Some(walk.clone());

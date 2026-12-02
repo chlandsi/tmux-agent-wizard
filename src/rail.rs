@@ -1,15 +1,18 @@
 //! Status rail: `#{@agent_wizard_status}`, the opt-in status-line token
-//! (it is a compact, user-placed summary of
-//! `@agent_state` across every pane on the server — tmux remains the only database;
-//! this module only reads `list_panes` and writes the one global option).
+//! summarizes connected machines while an app holds a fresh lease, otherwise this
+//! server's panes. `@agent_wizard_local_status` always describes just this server.
 
 use crate::config::{Config, StatusIndicators};
+use crate::machine::files;
+use crate::paths::Paths;
 use crate::store::AgentState;
 use crate::tmux::{PaneInfo, Tmux};
+use crate::tui::data::Snapshot;
+use serde::{Deserialize, Serialize};
 
-/// Tally of panes per agent state, across the whole server (`list_panes` is
-/// server-wide, not per-session — the rail is a global summary).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Agent counts for a whole server or a connected-machine snapshot, never just one session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Counts {
     pub blocked: usize,
     pub error: usize,
@@ -22,9 +25,22 @@ pub struct Counts {
 /// Tallies `panes` by `agent.state`; panes with no agent (`state: None`) are not
 /// counted anywhere.
 pub fn counts(panes: &[PaneInfo]) -> Counts {
+    count_states(panes.iter().map(|pane| pane.agent.state))
+}
+
+pub(crate) fn snapshot_counts(snap: &Snapshot) -> Counts {
+    count_states(
+        snap.agents
+            .iter()
+            .filter(|agent| !snap.greyed(agent.machine))
+            .map(|agent| agent.state),
+    )
+}
+
+pub(crate) fn count_states(states: impl IntoIterator<Item = Option<AgentState>>) -> Counts {
     let mut c = Counts::default();
-    for pane in panes {
-        match pane.agent.state {
+    for state in states {
+        match state {
             Some(AgentState::Blocked) => c.blocked += 1,
             Some(AgentState::Error) => c.error += 1,
             Some(AgentState::Working) => c.working += 1,
@@ -95,11 +111,85 @@ pub fn render(c: &Counts, style: StatusIndicators) -> String {
 /// `@agent_wizard_status` (the global option users add to their own status line).
 /// Called by the watcher after every transition and by `taw status refresh`. Returns
 /// the text that was written.
-pub fn refresh(t: &Tmux, cfg: &Config) -> anyhow::Result<String> {
+pub fn refresh(t: &Tmux, cfg: &Config, paths: &Paths) -> anyhow::Result<String> {
     let panes = t.list_panes()?;
-    let text = render(&counts(&panes), cfg.ui.status_indicators);
-    t.set_global_option("@agent_wizard_status", &text)?;
+    publish(t, cfg, paths, counts(&panes))
+}
+
+/// Publishes the app's live summary when its lease and counts are fresh; otherwise this server's.
+fn publish(t: &Tmux, cfg: &Config, paths: &Paths, local: Counts) -> anyhow::Result<String> {
+    let app = files::app_status(paths, files::now_ms());
+    publish_counts(t, cfg, local, app)
+}
+
+fn publish_counts(
+    t: &Tmux,
+    cfg: &Config,
+    local: Counts,
+    app: Option<Counts>,
+) -> anyhow::Result<String> {
+    let effective = app.unwrap_or(local);
+    let text = render(&effective, cfg.ui.status_indicators);
+    let local_text = render(&local, cfg.ui.status_indicators);
+    let blocked = effective.blocked.to_string();
+    t.run_ok(&[
+        "set-option",
+        "-g",
+        "@agent_wizard_status",
+        &text,
+        ";",
+        "set-option",
+        "-g",
+        "@agent_wizard_local_status",
+        &local_text,
+        ";",
+        "set-option",
+        "-g",
+        "@agent_wizard_blocked",
+        &blocked,
+        ";",
+        "set-option",
+        "-g",
+        "@agent_wizard_status_scope",
+        if app.is_some() { "app" } else { "local" },
+    ])?;
     Ok(text)
+}
+
+#[derive(Default)]
+pub(crate) struct Publisher {
+    last: Option<(Counts, Option<Counts>)>,
+}
+
+impl Publisher {
+    pub fn update(&mut self, t: &Tmux, cfg: &Config, paths: &Paths, local: Counts) {
+        let app = files::app_status(paths, files::now_ms());
+        if self.last == Some((local, app)) {
+            return;
+        }
+        match publish_counts(t, cfg, local, app) {
+            Ok(_) => self.last = Some((local, app)),
+            Err(err) if crate::tmux::no_server(&err) => {}
+            Err(err) => log::warn!("could not publish the agent status summary: {err:#}"),
+        }
+    }
+
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
+}
+
+/// Restore the surviving lease holder's summary, or the local one, after an app/feed ends.
+pub(crate) struct Restore<'a>(pub &'a Tmux, pub &'a Config, pub &'a Paths);
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        if let Err(err) = refresh(self.0, self.1, self.2)
+            && !crate::tmux::no_server(&err)
+        {
+            log::warn!("could not restore the agent status summary: {err:#}");
+        }
+    }
 }
 
 /// Test fixtures shared with other modules' tests (the status line's bar counts the same
@@ -145,6 +235,48 @@ pub(crate) mod tests_support {
 mod tests {
     use super::tests_support::pane_with_state;
     use super::*;
+
+    #[test]
+    fn snapshot_counts_include_local_and_connected_agents_but_not_offline_rows() {
+        use crate::tui::data::{AgentRow, MachineHeader};
+        let snap = Snapshot {
+            machines: vec![
+                MachineHeader {
+                    live: true,
+                    ..Default::default()
+                },
+                MachineHeader {
+                    live: false,
+                    ..Default::default()
+                },
+            ],
+            agents: vec![
+                AgentRow {
+                    state: Some(AgentState::Working),
+                    ..Default::default()
+                },
+                AgentRow {
+                    state: Some(AgentState::Blocked),
+                    machine: Some(0),
+                    ..Default::default()
+                },
+                AgentRow {
+                    state: Some(AgentState::Error),
+                    machine: Some(1),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            snapshot_counts(&snap),
+            Counts {
+                working: 1,
+                blocked: 1,
+                ..Default::default()
+            }
+        );
+    }
 
     #[test]
     fn counts_tallies_panes_by_state_and_ignores_agent_less_panes() {
